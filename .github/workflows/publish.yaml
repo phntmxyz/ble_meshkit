@@ -1,0 +1,124 @@
+name: Publish
+
+# A tag named <package>-v<version> publishes that package to pub.dev.
+# pub.dev accepts the upload through OIDC, the automated publishing of each package has to allow this repository
+# and the tag pattern <package>-v{{version}}.
+# A tag of ble_meshkit also builds the example app and attaches it to a GitHub release.
+on:
+  push:
+    tags:
+      - 'ble_meshkit-v*'
+      - 'ble_meshkit_blue_max-v*'
+      - 'ble_meshkit_testing-v*'
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yaml
+
+  publish:
+    name: Publish to pub.dev
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      # Lets the job request the OIDC token that pub.dev checks
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read package and version from the tag
+        id: tag
+        run: |
+          echo "package=${GITHUB_REF_NAME%-v*}" >> "$GITHUB_OUTPUT"
+          echo "version=${GITHUB_REF_NAME##*-v}" >> "$GITHUB_OUTPUT"
+      - name: Check that the tag matches the pubspec version
+        working-directory: packages/${{ steps.tag.outputs.package }}
+        run: |
+          pubspec_version=$(grep '^version:' pubspec.yaml | cut -d' ' -f2)
+          if [ "$pubspec_version" != "${{ steps.tag.outputs.version }}" ]; then
+            echo "The tag has version ${{ steps.tag.outputs.version }}, pubspec.yaml has $pubspec_version"
+            exit 1
+          fi
+      # Configures the pub client with the OIDC token of this run
+      - uses: dart-lang/setup-dart@v1
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Publish
+        working-directory: packages/${{ steps.tag.outputs.package }}
+        run: flutter pub publish --force
+
+  # The example app is built after the publishing, whether it succeeded or not, so that a version that was
+  # published by hand still gets its build.
+  android:
+    name: Build Android app
+    needs: [ci, publish]
+    if: ${{ !cancelled() && needs.ci.result == 'success' && startsWith(github.ref_name, 'ble_meshkit-v') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Build APK
+        working-directory: example
+        run: >
+          flutter build apk --release
+          --build-name=${GITHUB_REF_NAME##*-v}
+          --build-number=${{ github.run_number }}
+      - run: mv example/build/app/outputs/flutter-apk/app-release.apk ble_meshkit_example-${GITHUB_REF_NAME##*-v}-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: ble_meshkit_example-*-android.apk
+
+  macos:
+    name: Build macOS app
+    needs: [ci, publish]
+    if: ${{ !cancelled() && needs.ci.result == 'success' && startsWith(github.ref_name, 'ble_meshkit-v') }}
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Build app
+        working-directory: example
+        run: >
+          flutter build macos --release
+          --build-name=${GITHUB_REF_NAME##*-v}
+          --build-number=${{ github.run_number }}
+      - name: Zip app
+        run: >
+          ditto -c -k --keepParent
+          example/build/macos/Build/Products/Release/ble_meshkit_example.app
+          ble_meshkit_example-${GITHUB_REF_NAME##*-v}-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: ble_meshkit_example-*-macos.zip
+
+  release:
+    name: Create GitHub release
+    needs: [android, macos]
+    if: ${{ !cancelled() && needs.android.result == 'success' && needs.macos.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

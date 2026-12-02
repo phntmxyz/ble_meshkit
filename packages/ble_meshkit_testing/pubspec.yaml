@@ -1,0 +1,28 @@
+name: ble_meshkit_testing
+description: "Test doubles for ble_meshkit: an in-memory mesh storage and a fake preferences store for tests of code that uses the Bluetooth Mesh stack."
+version: 0.1.0
+repository: https://github.com/phntmxyz/ble_meshkit/tree/main/packages/ble_meshkit_testing
+issue_tracker: https://github.com/phntmxyz/ble_meshkit/issues
+topics:
+  - bluetooth
+  - mesh
+  - bluetooth-mesh
+  - testing
+resolution: workspace
+
+environment:
+  sdk: ^3.9.0
+  flutter: '>=3.35.0'
+
+dependencies:
+  ble_meshkit: ^0.1.0
+  dartx: ^1.2.0
+  flutter:
+    sdk: flutter
+  shared_preferences_platform_interface: ^2.4.2
+
+dev_dependencies:
+  lint: ^2.10.0
+
+format:
+  line_length: 120

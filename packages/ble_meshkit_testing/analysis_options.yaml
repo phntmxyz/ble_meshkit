@@ -1,0 +1,23 @@
+include: package:lint/package.yaml
+
+formatter:
+  page_width: 120
+
+analyzer:
+  errors:
+    join_return_with_assignment: ignore
+    # A missing doc comment is a gap in the published API, not a style detail
+    public_member_api_docs: warning
+  exclude:
+    - '**/*.g.dart'
+    - build/**
+
+linter:
+  rules:
+    # Every public member of a published package needs a doc comment
+    public_member_api_docs: true
+    avoid_classes_with_only_static_members: false
+    sort_constructors_first: true
+    prefer_single_quotes: true
+    require_trailing_commas: true
+    directives_ordering: true

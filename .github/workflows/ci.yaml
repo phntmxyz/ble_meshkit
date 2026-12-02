@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+    # Tags start the publish workflow, which runs this one itself
+    tags-ignore: ['*-v*']
+  pull_request:
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Format, analyze and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: dart format --output=none --set-exit-if-changed .
+      # example_min is not part of the workspace, the min-version job analyzes it with its own Flutter version.
+      - run: flutter analyze packages example
+      - name: Test ble_meshkit
+        working-directory: packages/ble_meshkit
+        run: flutter test
+      - name: Test ble_meshkit_blue_max
+        working-directory: packages/ble_meshkit_blue_max
+        run: flutter test
+      - name: Test example
+        working-directory: example
+        run: flutter test
+
+  min-version:
+    name: Compile on minimum version (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Android
+            os: ubuntu-latest
+            build: flutter build apk --debug
+          - name: macOS and iOS
+            os: macos-26
+            build: flutter build macos --debug && flutter build ios --debug --no-codesign
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: example_min
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      # Keep in sync with the minimum versions in the pubspec.yaml files.
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.35.0
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: ${{ matrix.build }}

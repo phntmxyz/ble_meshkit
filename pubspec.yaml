@@ -1,0 +1,12 @@
+name: ble_meshkit_workspace
+description: "Workspace of the ble_meshkit packages"
+publish_to: 'none'
+
+environment:
+  sdk: ^3.9.0
+
+workspace:
+  - packages/ble_meshkit
+  - packages/ble_meshkit_blue_max
+  - packages/ble_meshkit_testing
+  - example

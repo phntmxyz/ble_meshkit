@@ -1,0 +1,32 @@
+name: ble_meshkit_blue_max
+description: "GATT bearers that connect ble_meshkit to flutter_blue_max: the Mesh Provisioning and Mesh Proxy services of a BluetoothDevice as bearers of the mesh stack."
+version: 0.1.0
+repository: https://github.com/phntmxyz/ble_meshkit/tree/main/packages/ble_meshkit_blue_max
+issue_tracker: https://github.com/phntmxyz/ble_meshkit/issues
+topics:
+  - bluetooth
+  - ble
+  - mesh
+  - bluetooth-mesh
+  - gatt
+resolution: workspace
+
+environment:
+  sdk: ^3.9.0
+  flutter: '>=3.35.0'
+
+dependencies:
+  ble_meshkit: ^0.1.0
+  chirp: '>=0.9.0 <0.11.0'
+  flutter:
+    sdk: flutter
+  flutter_blue_max: ^2.1.0
+
+dev_dependencies:
+  ble_meshkit_testing: ^0.1.0
+  flutter_test:
+    sdk: flutter
+  lint: ^2.10.0
+
+format:
+  line_length: 120

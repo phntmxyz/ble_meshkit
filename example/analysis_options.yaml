@@ -1,0 +1,31 @@
+include: package:lint/casual.yaml
+
+formatter:
+  page_width: 120
+
+analyzer:
+  exclude:
+    - '**/*.g.dart'
+    - '**/*.genq.dart'
+    - '**/*.freezed.dart'
+    - build/**
+    - android/**
+    - ios/**
+    - macos/**
+
+# You can customize the lint rules set to your own liking. A list of all rules
+# can be found at https://dart-lang.github.io/linter/lints/options/options.html
+linter:
+  rules:
+    # Util classes are awesome! Routes.home and Devices.iPhone15Pro read
+    # better than loose top-level names.
+    avoid_classes_with_only_static_members: false
+
+    # Make constructors the first thing in every class
+    sort_constructors_first: true
+
+    # Choose wisely, but you don't have to
+    # prefer_double_quotes: true
+    prefer_single_quotes: true
+    require_trailing_commas: true
+    directives_ordering: true

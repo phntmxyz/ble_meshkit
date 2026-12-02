@@ -1,0 +1,4 @@
+#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"
+#include "Generated.xcconfig"
+// Keep Flutter's build script from adding local-network/Bonjour permissions.
+DISABLE_PORT_PUBLICATION=YES

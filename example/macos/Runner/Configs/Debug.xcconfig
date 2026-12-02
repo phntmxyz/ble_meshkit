@@ -1,0 +1,4 @@
+#include "../../Flutter/Flutter-Debug.xcconfig"
+#include "Warnings.xcconfig"
+// Keep debug builds free of local-network/Bonjour publication.
+DISABLE_PORT_PUBLICATION=YES

@@ -1,0 +1,28 @@
+name: ble_meshkit_example_min
+description: "Compile check of ble_meshkit against the minimum supported Dart and Flutter version."
+publish_to: 'none'
+version: 0.1.0+1
+
+# Keep in sync with the minimum versions of packages/ble_meshkit and packages/ble_meshkit_blue_max.
+environment:
+  sdk: ^3.9.0
+  flutter: ^3.35.0
+
+dependencies:
+  ble_meshkit:
+    path: ../packages/ble_meshkit
+  ble_meshkit_blue_max:
+    path: ../packages/ble_meshkit_blue_max
+  flutter:
+    sdk: flutter
+
+# ble_meshkit_blue_max depends on a version of ble_meshkit, which only the workspace resolves to its member.
+dependency_overrides:
+  ble_meshkit:
+    path: ../packages/ble_meshkit
+
+flutter:
+  uses-material-design: true
+
+format:
+  line_length: 120

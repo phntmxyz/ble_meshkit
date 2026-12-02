@@ -1,0 +1,35 @@
+name: ble_meshkit_example
+description: Standard Bluetooth Mesh playground over PB-GATT and Proxy GATT.
+publish_to: 'none'
+resolution: workspace
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.9.0
+  flutter: ^3.50.0
+
+dependencies:
+  ble_meshkit:
+    path: ../packages/ble_meshkit
+  ble_meshkit_blue_max:
+    path: ../packages/ble_meshkit_blue_max
+  chirp: '>=0.9.0 <0.11.0'
+  clock: ^1.1.1
+  flutter:
+    sdk: flutter
+  material_ui: ^1.11.1
+  shared_preferences: ^2.5.2
+
+  flutter_blue_max: any
+dev_dependencies:
+  ble_meshkit_testing:
+    path: ../packages/ble_meshkit_testing
+  fake_async: ^1.3.0
+  flutter_blue_max_platform_interface: ^6.1.0
+  flutter_test:
+    sdk: flutter
+  lint: ^2.10.0
+  shared_preferences_platform_interface: any
+
+flutter:
+  uses-material-design: true
