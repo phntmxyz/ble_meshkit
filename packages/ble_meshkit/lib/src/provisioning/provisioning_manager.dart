@@ -421,6 +421,7 @@ abstract class ProvisioningManager {
 
           // Store device public key for confirmation calculation
           _logger.log('Received public key: ${publicKey.toByteString()}', tag: logTag);
+          _checkDevicePublicKey(publicKey);
           _ecdhHelper.devicePublicKey = publicKey;
 
           // Store public keys in node
@@ -494,9 +495,7 @@ abstract class ProvisioningManager {
     await _sendPublicKey();
 
     currentStepNotifier.value = ProvisioningStep.receivePublicKey;
-    if (_constantTimeListEquals(devicePublicKey, _ecdhHelper.provisionerPublicKey)) {
-      throw ProvisioningException('The OOB public key of the device equals the provisioner public key');
-    }
+    _checkDevicePublicKey(devicePublicKey);
     _ecdhHelper.devicePublicKey = devicePublicKey;
 
     _node.provisionerPublicKeyXY = Uint8List.fromList(_ecdhHelper.provisionerPublicKey);
@@ -504,6 +503,17 @@ abstract class ProvisioningManager {
     _node.sharedECDHSecret = Uint8List.fromList(_ecdhHelper.sharedSecret());
 
     _logger.logStep(currentStepNotifier.value!, success: true, details: 'Device public key taken out of band');
+  }
+
+  /// Throws a [ProvisioningException] when [devicePublicKey] is not a valid P-256 public key or equals the
+  /// provisioner's public key (MshPRT v1.1, section 5.4.2.3).
+  void _checkDevicePublicKey(List<int> devicePublicKey) {
+    if (!ECDHHelper.isValidPublicKey(devicePublicKey)) {
+      throw ProvisioningException('The public key of the device is not a valid P-256 public key');
+    }
+    if (_constantTimeListEquals(devicePublicKey, _ecdhHelper.provisionerPublicKey)) {
+      throw ProvisioningException('The public key of the device equals the provisioner public key');
+    }
   }
 
   /// Gets the AuthValue of the selected authentication and hands it to the ECDH helper.
@@ -574,6 +584,13 @@ abstract class ProvisioningManager {
           if (confirmation.length != 16) {
             throw Exception('Invalid confirmation length: ${confirmation.length} bytes (expected 16)');
           }
+          // A device that reflects the provisioner's confirmation would pass the check without knowing the AuthValue
+          // (MshPRT v1.1, section 5.4.2.4.2).
+          final provisionerConfirmation = _ecdhHelper.calculateConfirmation(forProvisioner: true);
+          if (_constantTimeListEquals(confirmation, provisionerConfirmation)) {
+            throw ProvisioningException('The device confirmation equals the provisioner confirmation');
+          }
+
           // Store the device confirmation for later validation
           // We can't validate it now because we don't have the device's random value yet
           _deviceConfirmation = confirmation;

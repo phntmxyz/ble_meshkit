@@ -350,7 +350,7 @@ Fixed delays: 500 ms after the Invite is written, and 500 ms before each retry.
 - Only `TimeoutException` triggers a retry: the same PDU is sent again with a new completer.
 - A resent Confirmation or Random PDU carries the same value; a resent Public Key PDU reuses the same key pair but draws a new provisioning random.
 - A resent Data PDU carries the identical ciphertext.
-- Any other exception, including an invalid device confirmation, a wrong length (`Confirmation` and `Random` must be 16 bytes) or a failed reservation, is wrapped as `Exception('Failed to ...: $e')` and ends the run immediately.
+- Any other exception, including an invalid device public key, a device confirmation equal to the provisioner's, an invalid device confirmation, a wrong length (`Confirmation` and `Random` must be 16 bytes) or a failed reservation, is wrapped as `Exception('Failed to ...: $e')` and ends the run immediately.
 
 ### Failed PDU and aborts
 
@@ -551,8 +551,6 @@ See the provisioning section of the [feature checklist](../feature_checklist.md)
 - On failure the provisioner is expected to disconnect the bearer (section 5.4.4).
   `ProvisioningManagerCustom` does through `callback.disconnect()`, but `ProvisioningGattBearer` leaves the GATT link open and the caller must disconnect it.
 - The capabilities payload is parsed by direct indexing; a payload shorter than 11 bytes surfaces as a `RangeError` wrapped in the generic failure exception.
-- Section 5.4.2.3 requires the provisioner to fail on an invalid public key or on one equal to its own.
-  An OOB public key equal to the provisioner key is rejected; a key received over the bearer is not compared, and neither path checks that the key is on the curve; whether the underlying crypto library rejects an off-curve point was not verified.
 - A `Failed` PDU that arrives while no completer is pending (between steps) is lost and the next wait ends in a timeout.
 - `handleReceivedData` throws for a non-provisioning Proxy PDU type, and the exception propagates into the bearer's receive listener instead of the flow.
 - `ProvisioningManagerCallback.receiveData` calls `asBroadcastStream()` on a single-subscription controller each time it is read.
@@ -574,5 +572,7 @@ See the provisioning section of the [feature checklist](../feature_checklist.md)
 - The confirmation comparison must stay constant-time (`_constantTimeListEquals`).
 - Every run sets `ECDHHelper.authValue` in the `authenticate` step, because the singleton would otherwise carry the AuthValue of an earlier run into the next.
 - Validate an OOB method against the capabilities before the Start PDU (`checkSupportedBy`); the Start PDU is part of the confirmation inputs, so it cannot be corrected later in a run.
+- Check every device public key with `ECDHHelper.isValidPublicKey` and against the provisioner key before the ECDH calculation, whether it came over the bearer or out of band (section 5.4.2.3); a point off the curve lets a peer learn bits of the private key.
+- Reject a device confirmation equal to the provisioner's (section 5.4.2.4.2); a device that reflects the confirmation would otherwise pass without knowing the AuthValue.
 - Provisioning PDUs are logged at trace level; treat trace logs as sensitive.
 - The device key and the node are stored only after `startProvisioning` returns without error.

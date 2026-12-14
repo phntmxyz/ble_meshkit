@@ -551,6 +551,51 @@ void main() {
     });
 
     for (final scenario in [
+      (name: 'a point off the curve', key: List<int>.filled(64, 1)),
+      (
+        // x = p is congruent to 0, but outside the range 0 to p - 1 that MshPRT v1.1, section 5.4.3.1 allows.
+        name: 'a coordinate not below the prime modulus',
+        key: _hex('ffffffff00000001000000000000000000000000ffffffffffffffffffffffff${'00' * 32}'),
+      ),
+    ]) {
+      test('a device public key that is ${scenario.name} fails before the confirmation', () async {
+        final sentTypes = <int>[];
+        final manager = _manager(_device(elements: 1, sentTypes: sentTypes, sentPublicKey: scenario.key));
+
+        await expectLater(manager.startProvisioning(), throwsA(isA<ProvisioningException>()));
+
+        expect(sentTypes, isNot(contains(PduType.confirmation)));
+      });
+    }
+
+    test('an OOB public key off the curve fails before the confirmation', () async {
+      final sentTypes = <int>[];
+      final manager = _manager(
+        _device(
+          elements: 1,
+          sentTypes: sentTypes,
+          capabilities: _capabilities(publicKeyType: 0x01),
+          publicKeyOob: true,
+        ),
+        selectMethod: (_) => ProvisioningMethod(devicePublicKey: List<int>.filled(64, 1)),
+      );
+
+      await expectLater(manager.startProvisioning(), throwsA(isA<ProvisioningException>()));
+
+      expect(sentTypes, isNot(contains(PduType.confirmation)));
+    });
+
+    test('a device that reflects the provisioner confirmation fails before the random', () async {
+      final sentTypes = <int>[];
+      final manager = _manager(_device(elements: 1, sentTypes: sentTypes, reflectConfirmation: true));
+
+      await expectLater(manager.startProvisioning(), throwsA(isA<ProvisioningException>()));
+
+      expect(sentTypes, contains(PduType.confirmation));
+      expect(sentTypes, isNot(contains(PduType.random)));
+    });
+
+    for (final scenario in [
       (
         name: 'static OOB without static OOB information',
         capabilities: _capabilities(),
@@ -679,6 +724,8 @@ void main() {
 /// [capabilities] replaces the default capabilities, which offer No OOB only.
 /// [deviceAuthValue] is the AuthValue the device confirms with, without it the device uses the provisioner's.
 /// With [publicKeyOob] the device does not send its public key, the provisioner has it from outside the mesh.
+/// [sentPublicKey] replaces the public key the device sends, such as a point off the curve.
+/// With [reflectConfirmation] the device answers with the provisioner's own confirmation.
 /// [startPdus] collects the parameters of the received Start PDUs.
 ProvisioningManagerCallback _device({
   required int elements,
@@ -690,6 +737,8 @@ ProvisioningManagerCallback _device({
   bool publicKeyOob = false,
   List<List<int>>? startPdus,
   ECDHHelper? deviceKeys,
+  List<int>? sentPublicKey,
+  bool reflectConfirmation = false,
 }) {
   final peerKey = deviceKeys ?? (ECDHHelper.newInstance()..generateKeys());
   final crypto = ECDHHelper.newInstance();
@@ -712,9 +761,13 @@ ProvisioningManagerCallback _device({
           startPdus?.add(data.sublist(2));
         case PduType.publicKey:
           if (!publicKeyOob) {
-            reply(PduType.publicKey, peerKey.provisionerPublicKey);
+            reply(PduType.publicKey, sentPublicKey ?? peerKey.provisionerPublicKey);
           }
         case PduType.confirmation:
+          if (reflectConfirmation) {
+            reply(PduType.confirmation, data.sublist(2));
+            return null;
+          }
           crypto.deviceRandom = deviceRandom;
           final authValue = deviceAuthValue?.call();
           reply(
@@ -822,4 +875,8 @@ ProvisioningManagerCustom _manager(
     callback: callback,
   );
   return (manager: manager, sentTypes: sentTypes, disconnected: disconnected);
+}
+
+List<int> _hex(String hex) {
+  return [for (var i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16)];
 }

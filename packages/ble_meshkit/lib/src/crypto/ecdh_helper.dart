@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:ble_meshkit/src/logger.dart';
 import 'package:ble_meshkit/src/utils/extensions.dart';
 import 'package:flutter/foundation.dart';
+import 'package:pointycastle/ecc/ecc_fp.dart' as fp;
 import 'package:pointycastle/export.dart';
 
 /// Helper class for ECDH operations used in BLE Mesh provisioning
@@ -333,15 +334,24 @@ class ECDHHelper {
     return bytes;
   }
 
-  /// Convert byte array to BigInt
-  BigInt _bytesToBigInt(List<int> bytes) {
-    BigInt result = BigInt.zero;
-
-    for (final byte in bytes) {
-      result = (result << 8) | BigInt.from(byte);
+  /// Whether [publicKey] is a valid P-256 public key (MshPRT v1.1, section 5.4.3.1).
+  ///
+  /// The key is 64 bytes, X followed by Y; both coordinates are below the prime modulus p and the point satisfies
+  /// y² = x³ + ax + b (mod p). A point off the curve would let a peer learn bits of the private key.
+  static bool isValidPublicKey(List<int> publicKey) {
+    if (publicKey.length != 64) {
+      return false;
     }
-
-    return result;
+    final curve = ECCurve_secp256r1().curve as fp.ECCurve;
+    final p = curve.q!;
+    final x = _bytesToBigInt(publicKey.sublist(0, 32));
+    final y = _bytesToBigInt(publicKey.sublist(32, 64));
+    if (x >= p || y >= p) {
+      return false;
+    }
+    final a = curve.a!.toBigInteger()!;
+    final b = curve.b!.toBigInteger()!;
+    return (y * y - (x * x * x + a * x + b)) % p == BigInt.zero;
   }
 
   /// Calculate device key
@@ -590,4 +600,15 @@ class CryptoFunctions {
     final id = CryptoFunctions.k3(key);
     return id;
   }
+}
+
+/// Convert byte array to BigInt
+BigInt _bytesToBigInt(List<int> bytes) {
+  BigInt result = BigInt.zero;
+
+  for (final byte in bytes) {
+    result = (result << 8) | BigInt.from(byte);
+  }
+
+  return result;
 }

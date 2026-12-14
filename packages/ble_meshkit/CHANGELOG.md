@@ -22,6 +22,8 @@ The package follows [Semantic Versioning](https://semver.org/).
 - **New** `ProvisioningCapabilities.isOobAuthenticationRequired` reads the Mesh 1.1 bit for devices that only accept OOB authenticated provisioning; `availableOOBTypes` then leaves out No OOB.
 - **Fix** The public key type and static OOB type of the capabilities are read as bit fields, so a device that sets further bits is still recognized.
 - **Fix** The provisioner waits for the device's Provisioning Input Complete PDU instead of sending one.
+- **Fix** A device public key that is not a valid P-256 point or equals the provisioner key fails provisioning before the confirmation, as MshPRT v1.1 section 5.4.2.3 requires; `ECDHHelper.isValidPublicKey` checks the point.
+- **Fix** A device confirmation equal to the provisioner confirmation fails provisioning (section 5.4.2.4.2).
 - **Breaking** `ProvisioningStep.sendInputComplete` is replaced by `ProvisioningStep.authenticate`.
 - **Breaking** `ProvisioningRetryConfig.maxInputCompleteAttempts` is replaced by `inputCompleteTimeout`.
 - **Breaking** `ECDHHelper.authValue()` is now the field `ECDHHelper.authValue`.
