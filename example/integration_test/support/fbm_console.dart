@@ -143,7 +143,7 @@ class FbmConsole {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     await close();
-    return open(path, timeout: deadline.difference(clock.now()), onLine: _onLineReceived);
+    return await open(path, timeout: deadline.difference(clock.now()), onLine: _onLineReceived);
   }
 
   /// Forgets the events received so far, so the next [event] waits for a new one.
