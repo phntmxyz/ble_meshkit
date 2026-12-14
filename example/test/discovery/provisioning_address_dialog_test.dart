@@ -11,7 +11,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' hide Element;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../fakes/fake_gatt_events.dart';
 import '../fakes/fake_mesh_scanner.dart';
+import '../fakes/fake_provisioning_device.dart';
 
 void main() {
   testWidgets('defaults to the next unused address after all existing elements', (tester) async {
@@ -81,6 +83,54 @@ void main() {
     expect(tester.state<FormFieldState<String>>(find.byType(TextFormField)).hasError, isTrue);
   });
 
+  testWidgets('asks for the OOB method once the device reported its capabilities and starts with it', (tester) async {
+    FakeGattEvents.install();
+    final (:controller, :scanner) = await _setup(tester);
+    final device = FakeProvisioningDevice(id: 'oob-lamp');
+    addTearDown(() => tester.runAsync(device.close));
+    List<int>? start;
+    device.dataIn.afterWrite = () {
+      if (device.dataIn.writes.length == 1) {
+        // One element, FIPS P-256, static OOB information available.
+        device.emitDataOut([0x03, 0x01, 1, 0, 1, 0, 0x01, 0, 0, 0, 0, 0, 0]);
+      }
+    };
+    device.dataIn.beforeWrite = (bytes) async {
+      if (device.dataIn.writes.length == 2) {
+        start = bytes;
+        throw StateError('stop after the Start PDU');
+      }
+    };
+    scanner.results.add([_result(device: device)]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: DiscoveryPage(controller: controller)),
+      ),
+    );
+    await tester.pump();
+
+    // Started outside the test clock, so the teardown can await the controller on real time.
+    await tester.runAsync(() async {
+      tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Provision')).onPressed!();
+      await Future<void>.delayed(Duration.zero);
+    });
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Provision').last);
+    await _pumpUntil(tester, () => find.text('Provisioning method').evaluate().isNotEmpty);
+    await tester.tap(find.byType(DropdownButtonFormField<AuthenticationOOBMethod>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Static OOB').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), '00112233445566778899aabbccddeeff');
+    await tester.tap(find.text('Start'));
+    await _pumpUntil(tester, () => !controller.busy);
+
+    // Start: FIPS P-256, no OOB public key, static OOB, no action, no size.
+    expect(start, [0x03, 0x02, 0x00, 0x00, 0x01, 0x00, 0x00]);
+    expect(controller.lastError, contains('stop after the Start PDU'));
+    expect(controller.nodes, isEmpty);
+  });
+
   testWidgets('a registered lamp offers proxy connection while keeping provisioning disabled', (tester) async {
     final (:controller, :scanner) = await _setup(tester, nodes: [_node('test-lamp', 2)]);
     scanner.results.add([_result()]);
@@ -96,6 +146,14 @@ void main() {
     expect(tester.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Connect proxy')).onPressed, isNotNull);
     expect(find.text('Forget local node'), findsNothing);
   });
+}
+
+/// Pumps frames and lets real and test time pass until [done], for at most 5 seconds of each.
+Future<void> _pumpUntil(WidgetTester tester, bool Function() done) async {
+  for (var step = 0; step < 50 && !done(); step++) {
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pump(const Duration(milliseconds: 100));
+  }
 }
 
 Future<({MeshController controller, FakeMeshScanner scanner})> _setup(
@@ -167,8 +225,8 @@ ProvisionedMeshNode _node(String uuid, int address, {int elements = 1}) => Provi
   },
 );
 
-ScanResult _result() => ScanResult(
-  device: BluetoothDevice.fromId('test-lamp'),
+ScanResult _result({BluetoothDevice? device}) => ScanResult(
+  device: device ?? BluetoothDevice.fromId('test-lamp'),
   advertisementData: AdvertisementData(
     advName: 'Test lamp',
     txPowerLevel: null,

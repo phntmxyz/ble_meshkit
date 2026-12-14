@@ -1,5 +1,6 @@
 import 'package:ble_meshkit_example/bearer/discovered_mesh_device.dart';
 import 'package:ble_meshkit_example/core/mesh_controller.dart';
+import 'package:ble_meshkit_example/discovery/provisioning_method_dialog.dart';
 import 'package:ble_meshkit_example/shared/mesh_inputs.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -11,6 +12,8 @@ class ProvisioningAddressDialog extends StatefulWidget {
   final DiscoveredMeshDevice device;
 
   /// Selects the address and whether to set up models immediately after provisioning.
+  ///
+  /// Once the device reported its capabilities, a [ProvisioningMethodDialog] asks for the OOB authentication.
   static Future<void> show(
     BuildContext context, {
     required MeshController controller,
@@ -25,6 +28,7 @@ class ProvisioningAddressDialog extends StatefulWidget {
         device,
         unicastAddress: selection.address,
         setupAutomatically: selection.setupAutomatically,
+        selectMethod: (caps) => ProvisioningMethodDialog.select(context, caps),
       );
       if (address != null && context.mounted) {
         if (controller.lastActionSucceeded) {
