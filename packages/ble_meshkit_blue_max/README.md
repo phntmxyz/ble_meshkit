@@ -44,6 +44,8 @@ final proxy = await networkManager.connectToProxy(
 );
 ```
 
+For OOB authentication or an OOB public key, pass a `ProvisioningMethodSelector` as `selectMethod` to `provisionDevice` or to `ProvisioningManagerGatt`, see the provisioning documentation of `ble_meshkit`.
+
 `mtu` is the largest Proxy PDU written to the device at once.
 It is 20 for the default ATT_MTU of 23, pass the negotiated ATT_MTU minus 3 to send larger Proxy PDUs.
 

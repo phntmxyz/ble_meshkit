@@ -4,6 +4,10 @@ All notable changes to this package are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 The package follows [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **New** `ProvisioningManagerGatt` takes `selectMethod`, the `ProvisioningMethodSelector` of `ble_meshkit`, so devices can be provisioned over PB-GATT with OOB authentication and an OOB public key.
+
 ## 0.1.0 - 2026-12-02
 
 Initial version.
