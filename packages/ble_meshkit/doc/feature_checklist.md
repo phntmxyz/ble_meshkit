@@ -8,9 +8,9 @@ Its goal is to make "what is still missing for 100 %" explicit and measurable.
 <!-- progress:start -->
 ## Progress
 
-**Provisioner scope (Profile spec, without node-role items):** `███████████████░░░░░` **73 %** (82 done, 12 partial, 27 missing of 121)
+**Provisioner scope (Profile spec, without node-role items):** `███████████████░░░░░` **73 %** (83 done, 12 partial, 27 missing of 122)
 
-**Whole Profile spec (MshPRT v1.1):** `████████████░░░░░░░░` **62 %** (82 done, 12 partial, 48 missing of 142)
+**Whole Profile spec (MshPRT v1.1):** `████████████░░░░░░░░` **62 %** (83 done, 12 partial, 48 missing of 143)
 
 **SIG models (Part B):** `████████░░░░░░░░░░░░` **38 %** (8 done, 0 partial, 13 missing of 21)
 
@@ -26,7 +26,7 @@ Its goal is to make "what is still missing for 100 %" explicit and measurable.
 | 8. Network management procedures (3.11) | 3 | 2 | 3 | 8 | `█████░░░░░` 50 % |
 | 9. Foundation models: Configuration (4.3.2, 4.4.1, 4.4.2) | 20 | 2 | 2 | 24 | `█████████░` 88 % |
 | 10. Foundation models: Mesh 1.1 additions (4.3.3 to 4.3.12) | 2 | 1 | 10 | 13 | `██░░░░░░░░` 19 % |
-| 11. Provisioning (5) | 13 | 1 | 4 | 18 | `████████░░` 75 % |
+| 11. Provisioning (5) | 14 | 1 | 4 | 19 | `████████░░` 76 % |
 | 12. Proxy protocol (6) | 5 | 0 | 5 | 10 | `█████░░░░░` 50 % |
 | 13. Low power, friend and relay features (2.2.5, node features) | 1 | 0 | 3 | 4 | `██░░░░░░░░` 25 % |
 | 14. Generic and Lighting models | 8 | 0 | 13 | 21 | `████░░░░░░` 38 % |
@@ -218,6 +218,7 @@ The package acts as a Configuration Client: it builds Get and Set messages and p
 - [x] Input OOB authentication (push, twist, numeric, alphanumeric) with the device's Input Complete PDU
 - [x] Public key OOB — `provisioning/provisioning_method.dart`
 - [x] Provisioning error codes with retry and self-cleaning failure path — `provisioning/provisioning_types.dart`
+- [x] Provisioning timer (5.4.4), 60 s and 120 s with Output or Input OOB — `provisioning/provisioning_manager.dart`
 - [x] Unicast address allocation and reservation per element count
 - [x] Provisioning over caller-supplied bearers
 - [x] SAR of Proxy PDUs for PB-GATT — `provisioning/sar_helper.dart`

@@ -276,10 +276,11 @@ For Input OOB the provisioner generates the value as section 5.4.2.4.4 describes
 
 ### Input OOB and the Input Complete PDU
 
-With Input OOB the provisioner shows the value through `showValue` and waits up to `ProvisioningRetryConfig.inputCompleteTimeout` (120 s by default, the provisioning timer that section 5.4.4 asks for with Input OOB) for the device's Input Complete PDU before it sends its confirmation.
+With Input OOB the provisioner shows the value through `showValue` and waits for the device's Input Complete PDU before it sends its confirmation, for as long as the [provisioning timer](#provisioning-timer) allows.
 The completer is created before `showValue` is called, so an Input Complete that arrives at once is not lost.
 `showValue` is synchronous on purpose: the manager must keep listening while the value is shown, and the application hides it when `currentStepNotifier` leaves `authenticate`.
-The Output OOB entry has no timeout of its own; `readValue` returns when the user is done and the device applies its own protocol timeout.
+The Output OOB entry is bounded by the provisioning timer as well: when it expires before `readValue` returns, the run fails and the value the user enters later is ignored.
+`readValue` cannot be cancelled, so the application closes its prompt when `startProvisioning` throws.
 
 ### OOB public key
 
@@ -353,26 +354,39 @@ Every wait is a `Completer` that `_handleReceivedProvisioningPdu` completes when
 |---|---|---|
 | Capabilities | 5 s | `maxCapabilitiesAttempts`, 3 |
 | Public Key | 5 s | `maxPublicKeyAttempts`, 3 |
-| Input Complete | `inputCompleteTimeout`, 120 s | 1, the device sends it once |
+| Input Complete | The provisioning timer | 1, the device sends it once |
 | Confirmation | 10 s | `maxConfirmationAttempts`, 3 |
 | Random | 5 s | `maxRandomAttempts`, 3 |
 | Complete | 5 s | `maxProvisioningDataAttempts`, 3 |
 | Each outgoing segment | 5 s | Counted against the step's attempts |
 
 Fixed delays: 500 ms after the Invite is written, and 500 ms before each retry.
+The provisioning timer below bounds all of these waits together.
 `ProvisioningRetryConfig` has plain mutable fields and is passed as the optional `retryConfig` constructor argument; `provisionDeviceWith` does not expose it, so a caller sets it inside its `createProvisioningManager` closure.
+
+### Provisioning timer
+
+Section 5.4.4 asks the provisioner to start a **provisioning timer** with the first provisioning PDU it sends and to start it again from its initial value whenever it sends or receives one.
+The initial value is `ProvisioningRetryConfig.provisioningTimeout`, 60 s by default, and `oobProvisioningTimeout`, 120 s by default, once the selected method is Output or Input OOB, so the user has time to read or enter the value.
+Both defaults are the minimums of the specification.
+`_restartProvisioningTimer` runs in `_sendProvisioningPdu` and `_handleReceivedProvisioningPdu`.
+When the timer expires, `_abortProvisioning` fails every pending wait with a `ProvisioningException` whose message says that the provisioning timer expired, and the Output OOB entry and the wait between steps fail the same way.
+A retry or a PDU that arrives after the expiry does not start the timer again, and `startProvisioningFlow` stops it when the run ends.
+The provisioner sends no Provisioning Failed PDU, which only a device sends (section 5.4.1.10); `ProvisioningManagerCustom` disconnects the bearer as for every other failure.
+
+The per-step timeouts stay below the timer and still decide the retries; the timer ends a run that keeps waiting or retrying without progress, for example a device that stops answering, or a user who never enters the value.
 
 ### What is retried
 
 - Only `TimeoutException` triggers a retry: the same PDU is sent again with a new completer.
 - A resent Confirmation or Random PDU carries the same value; a resent Public Key PDU reuses the same key pair but draws a new provisioning random.
 - A resent Data PDU carries the identical ciphertext.
-- Any other exception, including an invalid device public key, a device confirmation equal to the provisioner's, an invalid device confirmation, a wrong length (`Confirmation` and `Random` must be 16 bytes) or a failed reservation, is wrapped as `Exception('Failed to ...: $e')` and ends the run immediately.
+- Any other exception, including an invalid device public key, a device confirmation equal to the provisioner's, an invalid device confirmation, a wrong length (`Confirmation` and `Random` must have the `authValueLength` of the algorithm) or a failed reservation, is wrapped as `Exception('Failed to ...: $e')` and ends the run immediately.
 
 ### Failed PDU and aborts
 
 A `Failed` PDU logs the error code name from `PduErrorCode.getErrorCodeName` and calls `_abortProvisioning`.
-`_abortProvisioning` completes every pending completer with a `ProvisioningException`.
+`_abortProvisioning` completes every pending completer with a `ProvisioningException`, also one that no step awaits yet, such as the Capabilities completer during the pause after the Invite; the step receives the error once it awaits the completer.
 The awaiting step rethrows a `ProvisioningException` without retrying, and `_continueWithStep` logs the failed step before rethrowing.
 Exceptions thrown inside `_handleReceivedProvisioningPdu` are caught and logged, so one malformed PDU does not crash the notification stream.
 
@@ -557,8 +571,6 @@ See the provisioning section of the [feature checklist](../feature_checklist.md)
 
 ## Known limitations
 
-- No overall provisioning timer.
-  Section 5.4.4 asks for a provisioning timer of at least 60 s, and 120 s with Output or Input OOB; the implementation only has the per-step timeouts above.
 - On failure the provisioner is expected to disconnect the bearer (section 5.4.4).
   `ProvisioningManagerCustom` does through `callback.disconnect()`, but `ProvisioningGattBearer` leaves the GATT link open and the caller must disconnect it.
 - The capabilities payload is parsed by direct indexing; a payload shorter than 11 bytes surfaces as a `RangeError` wrapped in the generic failure exception.

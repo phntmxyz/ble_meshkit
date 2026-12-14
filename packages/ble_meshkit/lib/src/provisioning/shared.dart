@@ -9,11 +9,17 @@ class ProvisioningRetryConfig {
   /// Attempts to receive the Provisioning Capabilities PDU after the Invite.
   int maxCapabilitiesAttempts = 3;
 
-  /// How long the provisioner waits for the device's Provisioning Input Complete PDU with Input OOB authentication.
+  /// Initial value of the provisioning timer (MshPRT v1.1, section 5.4.4).
   ///
-  /// The user enters the value at the device in this time.
-  /// The default is the 120 s that section 5.4.4 asks for as the provisioning timer with Input OOB.
-  Duration inputCompleteTimeout = const Duration(seconds: 120);
+  /// The timer restarts whenever a provisioning PDU is sent or received; provisioning fails when it expires.
+  /// The specification asks for at least 60 s, the default.
+  Duration provisioningTimeout = const Duration(seconds: 60);
+
+  /// Initial value of the provisioning timer once Output or Input OOB authentication is selected.
+  ///
+  /// It also bounds how long the user may take to read the value from the device or to enter it there.
+  /// The specification asks for at least 120 s, the default.
+  Duration oobProvisioningTimeout = const Duration(seconds: 120);
 
   /// Attempts to receive the device's Provisioning Public Key and to send the provisioner's.
   int maxPublicKeyAttempts = 3;

@@ -481,7 +481,7 @@ void main() {
       );
     }
 
-    test('input OOB fails without the Input Complete PDU of the device', () async {
+    test('input OOB fails when the device sends no Input Complete PDU before the provisioning timer expires', () async {
       final sentTypes = <int>[];
       final manager = _manager(
         _device(
@@ -494,10 +494,10 @@ void main() {
             authentication: InputOobAuthentication(action: InputOOBAction.inputNumeric, size: 4, showValue: (_, _) {}),
           );
         },
-        retryConfig: ProvisioningRetryConfig()..inputCompleteTimeout = const Duration(milliseconds: 50),
+        retryConfig: ProvisioningRetryConfig()..oobProvisioningTimeout = const Duration(milliseconds: 50),
       );
 
-      await expectLater(manager.startProvisioning(), throwsException);
+      await expectLater(manager.startProvisioning(), throwsA(_timerExpired));
 
       expect(sentTypes, isNot(contains(PduType.confirmation)));
     });
@@ -865,7 +865,90 @@ void main() {
       expect(received!.supportedOutputOOBActions, [OutputOOBAction.outputNumeric]);
     });
   });
+
+  group('provisioning timer', () {
+    test('fails the run when the device stops answering, before the step timeout', () async {
+      final sentTypes = <int>[];
+      final manager = _manager(
+        _device(elements: 1, sentTypes: sentTypes, unanswered: {PduType.invite}),
+        retryConfig: ProvisioningRetryConfig()..provisioningTimeout = const Duration(milliseconds: 100),
+      );
+
+      final stopwatch = Stopwatch()..start();
+      await expectLater(manager.startProvisioning(), throwsA(_timerExpired));
+
+      // The step itself would wait 5 s for the Capabilities PDU.
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(sentTypes, [PduType.invite]);
+    });
+
+    test('starts again with every provisioning PDU', () async {
+      // Every exchange, and the 500 ms the provisioner waits after the Invite, stays below the timer, the whole run
+      // takes longer than it.
+      final manager = _manager(
+        _device(elements: 1, sentTypes: [], replyDelay: const Duration(milliseconds: 200)),
+        retryConfig: ProvisioningRetryConfig()..provisioningTimeout = const Duration(milliseconds: 800),
+      );
+
+      final stopwatch = Stopwatch()..start();
+      await manager.startProvisioning();
+
+      expect(stopwatch.elapsed, greaterThan(const Duration(milliseconds: 800)));
+    });
+
+    test('gives the user the OOB timer to read an output OOB value', () async {
+      final manager = _manager(
+        _device(elements: 1, sentTypes: [], capabilities: _capabilities(outputSize: 1, outputActions: 0x0001)),
+        selectMethod: (_) {
+          return ProvisioningMethod(
+            authentication: OutputOobAuthentication(
+              action: OutputOOBAction.blink,
+              size: 1,
+              readValue: (_, _) async {
+                // Longer than the provisioning timer without OOB.
+                await Future<void>.delayed(const Duration(milliseconds: 1200));
+                return '3';
+              },
+            ),
+          );
+        },
+        retryConfig: ProvisioningRetryConfig()
+          ..provisioningTimeout = const Duration(milliseconds: 800)
+          ..oobProvisioningTimeout = const Duration(seconds: 5),
+      );
+
+      await manager.startProvisioning();
+    });
+
+    test('fails output OOB when the user enters no value before the OOB timer expires', () async {
+      final sentTypes = <int>[];
+      final manager = _manager(
+        _device(elements: 1, sentTypes: sentTypes, capabilities: _capabilities(outputSize: 1, outputActions: 0x0001)),
+        selectMethod: (_) {
+          return ProvisioningMethod(
+            authentication: OutputOobAuthentication(
+              action: OutputOOBAction.blink,
+              size: 1,
+              readValue: (_, _) => Completer<String>().future,
+            ),
+          );
+        },
+        retryConfig: ProvisioningRetryConfig()..oobProvisioningTimeout = const Duration(milliseconds: 100),
+      );
+
+      await expectLater(manager.startProvisioning(), throwsA(_timerExpired));
+
+      expect(sentTypes, isNot(contains(PduType.confirmation)));
+    });
+  });
 }
+
+/// The error a run fails with when its provisioning timer expires.
+final _timerExpired = isA<ProvisioningException>().having(
+  (error) => error.message,
+  'message',
+  contains('provisioning timer expired'),
+);
 
 /// Simulates only the device side of a full provisioning exchange.
 ///
@@ -882,6 +965,7 @@ void main() {
 /// With [reflectConfirmation] the device answers with the provisioner's own confirmation.
 /// [startPdus] collects the parameters of the received Start PDUs, [payloads] the parameters of every received PDU by
 /// its type.
+/// The device does not answer the PDU types in [unanswered], and it takes [replyDelay] to process every received PDU.
 ProvisioningManagerCallback _device({
   required int elements,
   required List<int> sentTypes,
@@ -895,6 +979,8 @@ ProvisioningManagerCallback _device({
   List<int>? sentPublicKey,
   bool reflectConfirmation = false,
   Map<int, List<int>>? payloads,
+  Set<int> unanswered = const {},
+  Duration? replyDelay,
 }) {
   final peerKey = deviceKeys ?? (ECDHHelper.newInstance()..generateKeys());
   final crypto = ECDHHelper.newInstance();
@@ -908,6 +994,12 @@ ProvisioningManagerCallback _device({
     onSendData: (data) async {
       sentTypes.add(data[1]);
       payloads?[data[1]] = data.sublist(2);
+      if (replyDelay != null) {
+        await Future<void>.delayed(replyDelay);
+      }
+      if (unanswered.contains(data[1])) {
+        return null;
+      }
       void reply(int type, List<int> payload) {
         callback.onReceiveData([ProxyPduType.provisioningPdu, type, ...payload]);
       }

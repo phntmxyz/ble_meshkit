@@ -121,6 +121,12 @@ abstract class ProvisioningManager {
   Completer<List<int>>? _randomCompleter;
   Completer<void>? _completeCompleter;
 
+  /// Provisioning timer of the current run (section 5.4.4), `null` while no run is in progress.
+  Timer? _provisioningTimer;
+
+  /// Fails with a [ProvisioningException] once the provisioning timer of the current run expires.
+  Completer<Never>? _provisioningTimerExpiry;
+
   /// Runs the provisioning steps from the Invite to the Provisioning Complete PDU.
   ///
   /// Resets the IV state and the address reservation of an earlier run first. Throws when a step fails.
@@ -130,12 +136,64 @@ abstract class ProvisioningManager {
     _addressesReserved = false;
     _method = null;
     _algorithm = null;
+    // Nobody may await the expiry, which must not surface as an uncaught error then.
+    _provisioningTimerExpiry = Completer<Never>()..future.ignore();
+    _provisioningTimer?.cancel();
     _logger.logProvisioningStart(getNode().deviceUuid);
-    await _continueWithStep(ProvisioningStep.sendInvite);
+    try {
+      await _continueWithStep(ProvisioningStep.sendInvite);
+    } finally {
+      _provisioningTimer?.cancel();
+      _provisioningTimer = null;
+      // A PDU after the run, or before the next one, must not start the timer.
+      _provisioningTimerExpiry = null;
+    }
+  }
+
+  /// Whether the method of the current run waits for the user, which Output and Input OOB do.
+  bool get _waitsForUser {
+    return switch (_method?.authentication) {
+      OutputOobAuthentication() || InputOobAuthentication() => true,
+      _ => false,
+    };
+  }
+
+  /// Starts the provisioning timer again from its initial value (section 5.4.4).
+  ///
+  /// The provisioner calls it for every provisioning PDU it sends or receives. When the timer expires, every pending
+  /// wait fails with a [ProvisioningException] and the run ends; the bearer is disconnected by the caller's cleanup.
+  /// The provisioner sends no Provisioning Failed PDU, which only a device sends (section 5.4.1.10).
+  void _restartProvisioningTimer() {
+    // An expired timer ends the run; a retry or a late PDU must not start it again.
+    if (_provisioningTimerExpiry?.isCompleted ?? true) {
+      return;
+    }
+    final timeout = _waitsForUser ? _retryConfig.oobProvisioningTimeout : _retryConfig.provisioningTimeout;
+    _provisioningTimer?.cancel();
+    _provisioningTimer = Timer(timeout, () {
+      final message = 'The provisioning timer expired: no provisioning PDU for ${timeout.inMilliseconds} ms';
+      _logger.log(message, level: ChirpLogLevel.error);
+      final expiry = _provisioningTimerExpiry;
+      if (expiry != null && !expiry.isCompleted) {
+        expiry.completeError(ProvisioningException(message));
+      }
+      _abortProvisioning(message);
+    });
+  }
+
+  /// Throws the [ProvisioningException] of the provisioning timer once it expired.
+  ///
+  /// Checked where no PDU is awaited, for example after a hook of the network owner or before a retry sends again.
+  Future<void> _failIfProvisioningTimerExpired() async {
+    final expiry = _provisioningTimerExpiry;
+    if (expiry != null && expiry.isCompleted) {
+      await expiry.future;
+    }
   }
 
   /// Continues with the next step in the provisioning process
   Future<void> _continueWithStep(ProvisioningStep step) async {
+    await _failIfProvisioningTimerExpired();
     currentStepNotifier.value = step;
     _logger.logStep(step);
 
@@ -543,7 +601,11 @@ abstract class ProvisioningManager {
         authValue = authentication.authValueFor(algorithm);
       case OutputOobAuthentication():
         _logger.log('Waiting for the user to enter the output OOB value', tag: logTag);
-        final value = await authentication.readValue(authentication.action, authentication.size);
+        // The user takes as long as the provisioning timer allows.
+        final value = await Future.any([
+          authentication.readValue(authentication.action, authentication.size),
+          _provisioningTimerExpiry!.future,
+        ]);
         try {
           authValue = authentication.authValueOf(value, algorithm);
         } on FormatException catch (error, stackTrace) {
@@ -554,14 +616,9 @@ abstract class ProvisioningManager {
         authValue = authentication.authValueOf(value, algorithm);
         final inputComplete = _inputCompleteCompleter = Completer<void>();
         authentication.showValue(authentication.action, value);
+        // The user takes as long as the provisioning timer allows, its expiry fails this wait.
         _logger.log('Waiting for Input Complete PDU', tag: logTag);
-        try {
-          await inputComplete.future.timeout(_retryConfig.inputCompleteTimeout);
-        } on TimeoutException catch (_) {
-          final error = Exception('No Input Complete PDU within ${_retryConfig.inputCompleteTimeout.inSeconds} s');
-          _logger.logStep(currentStepNotifier.value!, success: false, details: error.toString());
-          throw error;
-        }
+        await inputComplete.future;
     }
 
     _ecdhHelper.authValue = authValue;
@@ -936,6 +993,8 @@ abstract class ProvisioningManager {
   /// Send a provisioning PDU to the device
   Future<void> _sendProvisioningPdu(int type, List<int> data) async {
     const logTag = 'Send Provisioning PDU';
+    await _failIfProvisioningTimerExpired();
+    _restartProvisioningTimer();
 
     // Create the PDU payload with the type and data
     final pduPayload = [type, ...data];
@@ -973,6 +1032,7 @@ abstract class ProvisioningManager {
     }
 
     _logger.log('Processing PDU data (${data.length} bytes): ${data.toByteString()}', tag: logTag);
+    _restartProvisioningTimer();
 
     try {
       // The first byte is the PDU type
@@ -1028,23 +1088,21 @@ abstract class ProvisioningManager {
     // Ensure all pending completers are errored to unblock any awaiting steps
     final exception = ProvisioningException(errorMessage);
 
-    if (_capabilitiesCompleter != null && !_capabilitiesCompleter!.isCompleted) {
-      _capabilitiesCompleter!.completeError(exception);
-    }
-    if (_publicKeyCompleter != null && !_publicKeyCompleter!.isCompleted) {
-      _publicKeyCompleter!.completeError(exception);
-    }
-    if (_inputCompleteCompleter != null && !_inputCompleteCompleter!.isCompleted) {
-      _inputCompleteCompleter!.completeError(exception);
-    }
-    if (_confirmationCompleter != null && !_confirmationCompleter!.isCompleted) {
-      _confirmationCompleter!.completeError(exception);
-    }
-    if (_randomCompleter != null && !_randomCompleter!.isCompleted) {
-      _randomCompleter!.completeError(exception);
-    }
-    if (_completeCompleter != null && !_completeCompleter!.isCompleted) {
-      _completeCompleter!.completeError(exception);
+    for (final completer in [
+      _capabilitiesCompleter,
+      _publicKeyCompleter,
+      _inputCompleteCompleter,
+      _confirmationCompleter,
+      _randomCompleter,
+      _completeCompleter,
+    ]) {
+      if (completer == null || completer.isCompleted) {
+        continue;
+      }
+      // A step may not await its PDU yet, for example during the pause after the Invite; the error must not surface
+      // as uncaught then. A step that awaits the future later still receives it.
+      completer.future.ignore();
+      completer.completeError(exception);
     }
   }
 }

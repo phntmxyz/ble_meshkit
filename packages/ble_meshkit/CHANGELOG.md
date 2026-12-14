@@ -29,7 +29,9 @@ The package follows [Semantic Versioning](https://semver.org/).
 - **Fix** A device public key that is not a valid P-256 point or equals the provisioner key fails provisioning before the confirmation, as MshPRT v1.1 section 5.4.2.3 requires; `ECDHHelper.isValidPublicKey` checks the point.
 - **Fix** A device confirmation equal to the provisioner confirmation fails provisioning (section 5.4.2.4.2).
 - **Breaking** `ProvisioningStep.sendInputComplete` is replaced by `ProvisioningStep.authenticate`.
-- **Breaking** `ProvisioningRetryConfig.maxInputCompleteAttempts` is replaced by `inputCompleteTimeout`.
+- **New** The provisioning timer of MshPRT v1.1 section 5.4.4 ends a run when no provisioning PDU was sent or received for `ProvisioningRetryConfig.provisioningTimeout` (60 s), or `oobProvisioningTimeout` (120 s) with Output or Input OOB; it also bounds how long the user may take to read or enter an OOB value.
+- **Fix** A Provisioning Failed PDU during the pause after the Invite no longer surfaces as an uncaught error.
+- **Breaking** `ProvisioningRetryConfig.maxInputCompleteAttempts` is removed; the provisioning timer bounds the wait for the Input Complete PDU.
 - **Breaking** `ECDHHelper.authValue()` is now the field `ECDHHelper.authValue`.
 
 ## 0.1.0 - 2026-12-02
