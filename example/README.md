@@ -228,6 +228,27 @@ Node Identity/private advertisements do not expose a public Network ID for this 
 The current production Network Layer receives managed-flooding credentials only.
 A different directed NID can therefore be a useful diagnostic candidate, but it does not establish why a peer failed to answer.
 
+## Hardware tests
+
+`integration_test/` provisions a real node: an FBM test dongle of the flutter_blue_max_test_dongle repository in mesh mode.
+`oob_provisioning_test.dart` runs PB-GATT provisioning with No OOB, static OOB, every output and input OOB action and an OOB public key, and checks that a wrong static OOB value fails.
+The test drives the dongle through its USB console (`integration_test/support/fbm_console.dart`): it sets the OOB methods with `fbm oob`, reads output values from the `fbm-event` lines and enters input values with `fbm oob enter`.
+After every test the dongle is factory reset.
+
+`tools/fbm.py list` of the dongle repository shows the console of each dongle.
+Run the test on a Mac with the dongle plugged in:
+
+```bash
+integration_test/run_macos.sh integration_test/oob_provisioning_test.dart --dart-define=FBM_CONSOLE=/dev/cu.usbmodemXXXX
+```
+
+The script builds the test as the app and starts it with `open` instead of `flutter test -d macos`.
+`flutter test` starts the app as a child of the calling process, so macOS checks the Bluetooth permission against that process, a terminal or an agent, and kills the app because that process has no Bluetooth usage description.
+The first run of a new build asks once for the Bluetooth permission.
+The debug entitlements include `com.apple.security.device.serial` for the console.
+
+The dongle firmware needs the `fbm oob` command, which the nRF52840 Dongle and ESP32 firmware of the dongle repository have since `feature/mesh-oob`.
+
 ## Architecture
 
 The app owns one `MeshNetworkManager` and its `MeshStorage` for the active network.
