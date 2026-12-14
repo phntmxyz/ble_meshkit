@@ -6,8 +6,25 @@ The package follows [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+- **New** OOB authentication for provisioning: Static OOB, Output OOB, Input OOB and an OOB public key.
+  A `ProvisioningMethodSelector`, passed as `selectMethod` to `MeshNetworkManager.provisionDevice`, `ProvisioningManager` or `ProvisioningManagerCustom`, chooses a `ProvisioningMethod` once the device's capabilities are known.
+  The authentications are `NoOobAuthentication`, `StaticOobAuthentication`, `OutputOobAuthentication` and `InputOobAuthentication`, subclasses of the sealed `ProvisioningAuthentication`; `AuthValue` encodes the OOB values.
+  Without a selector devices are provisioned with No OOB as before.
+  ```dart
+  await networkManager.provisionDevice(
+    deviceId: deviceId,
+    config: config,
+    callback: bearer,
+    selectMethod: (_) => ProvisioningMethod(authentication: StaticOobAuthentication(staticOobFromQrCode)),
+  );
+  ```
+- **New** `UnsupportedProvisioningMethodException` is thrown before the Start PDU when the device does not support the selected method or does not offer the `BTM_ECDH_P256_CMAC_AES128_AES_CCM` algorithm.
 - **New** `ProvisioningCapabilities.isOobAuthenticationRequired` reads the Mesh 1.1 bit for devices that only accept OOB authenticated provisioning; `availableOOBTypes` then leaves out No OOB.
 - **Fix** The public key type and static OOB type of the capabilities are read as bit fields, so a device that sets further bits is still recognized.
+- **Fix** The provisioner waits for the device's Provisioning Input Complete PDU instead of sending one.
+- **Breaking** `ProvisioningStep.sendInputComplete` is replaced by `ProvisioningStep.authenticate`.
+- **Breaking** `ProvisioningRetryConfig.maxInputCompleteAttempts` is replaced by `inputCompleteTimeout`.
+- **Breaking** `ECDHHelper.authValue()` is now the field `ECDHHelper.authValue`.
 
 ## 0.1.0 - 2026-12-02
 

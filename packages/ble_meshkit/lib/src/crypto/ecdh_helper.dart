@@ -66,6 +66,11 @@ class ECDHHelper {
   /// `null` until the device sent its Provisioning Random PDU.
   List<int>? deviceRandom;
 
+  /// AuthValue of the selected authentication method, which is part of both confirmations.
+  ///
+  /// 16 zero bytes, the AuthValue of No OOB authentication, until the provisioning flow sets it.
+  List<int> authValue = List<int>.filled(16, 0);
+
   final bool _debugPrints = false;
 
   void _print(dynamic message) {
@@ -155,12 +160,6 @@ class ECDHHelper {
     return _provisionerPublicKey!;
   }
 
-  /// Returns the auth value
-  List<int> authValue() {
-    // TODO: Implement auth value for different OOB modes
-    return List<int>.filled(16, 0);
-  }
-
   /// Calculates the ECDH shared secret (ECDHSecret) of the provisioner private key and the [devicePublicKey].
   ///
   /// Returns 32 bytes. Throws when [devicePublicKey] is not set or is not 64 bytes.
@@ -223,7 +222,7 @@ class ECDHHelper {
       final random = forProvisioner ? provisionerRandom! : deviceRandom!;
 
       // Calculate Confirmation = AES-CMAC(ConfirmationKey, (Random || AuthValue))
-      final dataToConfirm = [...random, ...authValue()];
+      final dataToConfirm = [...random, ...authValue];
       _print('Data to Confirm: ${dataToConfirm.toByteString()}');
 
       final confirmation = CryptoFunctions.aesCmac(confirmationKey, dataToConfirm);

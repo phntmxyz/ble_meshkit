@@ -3,11 +3,15 @@ import 'dart:async';
 import 'package:ble_meshkit/src/beacon/iv_update_state.dart';
 import 'package:ble_meshkit/src/crypto/ecdh_helper.dart';
 import 'package:ble_meshkit/src/network_manager/unprovisioned_mesh_node.dart';
+import 'package:ble_meshkit/src/provisioning/auth_value.dart';
+import 'package:ble_meshkit/src/provisioning/provisioning_authentication.dart';
 import 'package:ble_meshkit/src/provisioning/provisioning_capabilities.dart';
 import 'package:ble_meshkit/src/provisioning/provisioning_logger.dart';
+import 'package:ble_meshkit/src/provisioning/provisioning_method.dart';
 import 'package:ble_meshkit/src/provisioning/provisioning_types.dart';
 import 'package:ble_meshkit/src/provisioning/sar_helper.dart';
 import 'package:ble_meshkit/src/provisioning/shared.dart';
+import 'package:ble_meshkit/src/provisioning/unsupported_provisioning_method_exception.dart';
 import 'package:ble_meshkit/src/proxy/proxy_pdu_types.dart';
 import 'package:ble_meshkit/src/utils/extensions.dart';
 import 'package:ble_meshkit/src/utils/secret_logging.dart';
@@ -25,16 +29,22 @@ abstract class ProvisioningManager {
   ///   is applied to the internal SAR helper.
   /// - [retryConfig]: optional retry configuration that governs timeouts and
   ///   retry attempts across the provisioning steps.
+  /// - [selectMethod]: chooses the authentication and the source of the device's
+  ///   public key once the capabilities are known. Without it the device is
+  ///   provisioned with No OOB authentication and sends its public key.
   ProvisioningManager({
     required String deviceUuid,
     required ProvisioningConfig config,
     ProvisioningRetryConfig? retryConfig,
+    ProvisioningMethodSelector? selectMethod,
   }) : _config = config,
        _retryConfig = retryConfig ?? ProvisioningRetryConfig(),
+       _selectMethod = selectMethod,
        _node = UnprovisionedMeshNode(deviceUuid: deviceUuid) {
     setMtu(config.mtu);
   }
   final ProvisioningRetryConfig _retryConfig;
+  final ProvisioningMethodSelector? _selectMethod;
   final ProvisioningConfig _config;
   final ProvisioningLogger _logger = ProvisioningLogger();
   final ECDHHelper _ecdhHelper = ECDHHelper.instance();
@@ -42,6 +52,9 @@ abstract class ProvisioningManager {
   final UnprovisionedMeshNode _node;
   IvUpdateState? _provisioningIvState;
   bool _addressesReserved = false;
+
+  /// Method of the current run, selected when the Start PDU is built.
+  ProvisioningMethod? _method;
 
   /// The current step of the provisioning process
   /// When the step is null, the provisioning process is not in progress
@@ -112,6 +125,7 @@ abstract class ProvisioningManager {
   Future<void> startProvisioningFlow() async {
     _provisioningIvState = null;
     _addressesReserved = false;
+    _method = null;
     _logger.logProvisioningStart(getNode().deviceUuid);
     await _continueWithStep(ProvisioningStep.sendInvite);
   }
@@ -142,15 +156,19 @@ abstract class ProvisioningManager {
           // Step 5: Send Public Key PDU
           _logger.log('Step 5: Sending Provisioning Public Key PDU...');
           _ecdhHelper.generateKeys();
-          await _sendOwnPublicKeyAndWaitForDevicePublicKey();
+          final devicePublicKey = _method!.devicePublicKey;
+          if (devicePublicKey != null) {
+            await _sendOwnPublicKeyAndUseOobDevicePublicKey(devicePublicKey);
+          } else {
+            await _sendOwnPublicKeyAndWaitForDevicePublicKey();
+          }
 
-          await _continueWithStep(ProvisioningStep.sendInputComplete);
+          await _continueWithStep(ProvisioningStep.authenticate);
 
-        // todo check: maybe we can remove it
-        case ProvisioningStep.sendInputComplete:
-          // Step 7: Send input complete PDU
-          _logger.log('Step 7: Sending Provisioning Input Complete PDU...');
-          await _sendInputComplete();
+        case ProvisioningStep.authenticate:
+          // Step 7: Get the AuthValue, for Input OOB once the device sent its Input Complete PDU
+          _logger.log('Step 7: Authenticating with ${_method!.authentication.method.name}...');
+          await _authenticate();
 
           await _continueWithStep(ProvisioningStep.sendConfirmation);
 
@@ -317,20 +335,32 @@ abstract class ProvisioningManager {
     }
   }
 
+  /// Selects the provisioning method for the received capabilities.
+  ///
+  /// Throws an [UnsupportedProvisioningMethodException] when the device does not support the selected method.
+  Future<ProvisioningMethod> _selectProvisioningMethod() async {
+    final capabilities = _node.provisioningCapabilities!;
+    final method = await _selectMethod?.call(capabilities) ?? ProvisioningMethod();
+    method.checkSupportedBy(capabilities);
+    return method;
+  }
+
   /// Send start PDU
   Future<void> _sendStart() async {
     currentStepNotifier.value = ProvisioningStep.sendStart;
     final logTag = currentStepNotifier.value!.name;
 
-    // Standard values for start PDU
+    final method = _method = await _selectProvisioningMethod();
+    final authentication = method.authentication;
+
     const algorithm = 0x00; // BTM_ECDH_P256_CMAC_AES128_AES_CCM
-    const publicKeyUsed = 0x00; // Public key NOT used
-    const authMethod = 0x00; // No OOB authentication
-    const authAction = 0x00; // No OOB authentication action
-    const authSize = 0x00; // No OOB authentication size
+    final publicKey = method.usesPublicKeyOob ? 0x01 : 0x00;
+    final authMethod = authentication.method.value;
+    final authAction = authentication.actionValue;
+    final authSize = authentication.size;
 
     // Format the start PDU data
-    final startData = [algorithm, publicKeyUsed, authMethod, authAction, authSize];
+    final startData = [algorithm, publicKey, authMethod, authAction, authSize];
 
     // Store auth method and action in node
     _node.authMethodUsed = authMethod;
@@ -339,10 +369,13 @@ abstract class ProvisioningManager {
 
     _logger.log('sending start PDU with:', tag: logTag);
     _logger.log('  Algorithm: 0x${algorithm.toByteString()} (FIPS P-256 AES128 CMAC)', tag: logTag);
-    _logger.log('  Public Key: 0x${publicKeyUsed.toByteString()} (NOT used)', tag: logTag);
-    _logger.log('  Auth Method: 0x${authMethod.toByteString()} (No OOB)', tag: logTag);
-    _logger.log('  Auth Action: 0x${authAction.toByteString()} (No OOB)', tag: logTag);
-    _logger.log('  Auth Size: 0x${authSize.toByteString()} (No OOB)', tag: logTag);
+    _logger.log(
+      '  Public Key: 0x${publicKey.toByteString()} (${method.usesPublicKeyOob ? 'OOB' : 'No OOB'})',
+      tag: logTag,
+    );
+    _logger.log('  Auth Method: 0x${authMethod.toByteString()} (${authentication.method.name})', tag: logTag);
+    _logger.log('  Auth Action: 0x${authAction.toByteString()}', tag: logTag);
+    _logger.log('  Auth Size: 0x${authSize.toByteString()}', tag: logTag);
 
     // Store start PDU for confirmation calculation
     _ecdhHelper.startPdu = startData;
@@ -354,7 +387,9 @@ abstract class ProvisioningManager {
       _logger.logStep(
         currentStepNotifier.value!,
         success: true,
-        details: 'Algorithm: FIPS P-256, Public Key: NOT Used, Auth: No OOB',
+        details:
+            'Algorithm: FIPS P-256, Public Key: ${method.usesPublicKeyOob ? 'OOB' : 'No OOB'}, '
+            'Auth: ${authentication.method.name}',
       );
     } catch (e) {
       final error = Exception('Failed to send start PDU: $e');
@@ -454,45 +489,65 @@ abstract class ProvisioningManager {
     }
   }
 
-  /// Send input complete PDU
-  /// Need to send this after the public key PDU when it's not NO OOB
-  Future<void> _sendInputComplete() async {
-    currentStepNotifier.value = ProvisioningStep.sendInputComplete;
-    final logTag = currentStepNotifier.value!.name;
+  /// Sends the provisioner's public key and uses [devicePublicKey], which the device does not send.
+  Future<void> _sendOwnPublicKeyAndUseOobDevicePublicKey(List<int> devicePublicKey) async {
+    await _sendPublicKey();
 
-    for (int attempt = 1; attempt <= _retryConfig.maxInputCompleteAttempts; attempt++) {
-      try {
-        try {
-          await reconnectAndRediscoverServicesIfNeeded();
-
-          // Skip when No OOB is used (authMethodUsed == 0x00)
-          if (_node.authMethodUsed == 0x00) {
-            _logger.log('Skipping Input Complete (No OOB)', tag: currentStepNotifier.value!.name);
-            return;
-          }
-
-          _inputCompleteCompleter?.completeError(Exception('Input Complete PDU cancelled by timeout'));
-          _inputCompleteCompleter = Completer<void>();
-
-          // Send input complete PDU
-          await _sendProvisioningPdu(PduType.inputComplete, []);
-          _logger.logStep(currentStepNotifier.value!, success: true, details: 'Input Complete PDU sent');
-          return;
-        } on TimeoutException catch (_) {
-          // retry only on timeout
-          if (attempt < _retryConfig.maxInputCompleteAttempts) {
-            _logger.log('Timeout sending input complete, retrying...', level: ChirpLogLevel.warning, tag: logTag);
-            await Future.delayed(const Duration(milliseconds: 500));
-          } else {
-            throw TimeoutException('after ${_retryConfig.maxInputCompleteAttempts} attempts');
-          }
-        }
-      } catch (e) {
-        final error = Exception('Failed to send input complete PDU: $e');
-        _logger.logStep(currentStepNotifier.value!, success: false, details: error.toString());
-        throw error;
-      }
+    currentStepNotifier.value = ProvisioningStep.receivePublicKey;
+    if (_constantTimeListEquals(devicePublicKey, _ecdhHelper.provisionerPublicKey)) {
+      throw ProvisioningException('The OOB public key of the device equals the provisioner public key');
     }
+    _ecdhHelper.devicePublicKey = devicePublicKey;
+
+    _node.provisionerPublicKeyXY = Uint8List.fromList(_ecdhHelper.provisionerPublicKey);
+    _node.provisioneePublicKeyXY = Uint8List.fromList(devicePublicKey);
+    _node.sharedECDHSecret = Uint8List.fromList(_ecdhHelper.sharedSecret());
+
+    _logger.logStep(currentStepNotifier.value!, success: true, details: 'Device public key taken out of band');
+  }
+
+  /// Gets the AuthValue of the selected authentication and hands it to the ECDH helper.
+  ///
+  /// Output OOB asks the user for the value the device outputs. Input OOB shows a generated value and waits for the
+  /// device's Provisioning Input Complete PDU, which the device sends once the user entered it.
+  Future<void> _authenticate() async {
+    currentStepNotifier.value = ProvisioningStep.authenticate;
+    final logTag = currentStepNotifier.value!.name;
+    final authentication = _method!.authentication;
+
+    await reconnectAndRediscoverServicesIfNeeded();
+
+    final List<int> authValue;
+    switch (authentication) {
+      case NoOobAuthentication():
+        authValue = AuthValue.none();
+      case StaticOobAuthentication():
+        authValue = authentication.authValue;
+      case OutputOobAuthentication():
+        _logger.log('Waiting for the user to enter the output OOB value', tag: logTag);
+        final value = await authentication.readValue(authentication.action, authentication.size);
+        try {
+          authValue = authentication.authValueOf(value);
+        } on FormatException catch (error, stackTrace) {
+          Error.throwWithStackTrace(ProvisioningException('Invalid output OOB value: ${error.message}'), stackTrace);
+        }
+      case InputOobAuthentication():
+        final value = authentication.generateValue();
+        authValue = authentication.authValueOf(value);
+        final inputComplete = _inputCompleteCompleter = Completer<void>();
+        authentication.showValue(authentication.action, value);
+        _logger.log('Waiting for Input Complete PDU', tag: logTag);
+        try {
+          await inputComplete.future.timeout(_retryConfig.inputCompleteTimeout);
+        } on TimeoutException catch (_) {
+          final error = Exception('No Input Complete PDU within ${_retryConfig.inputCompleteTimeout.inSeconds} s');
+          _logger.logStep(currentStepNotifier.value!, success: false, details: error.toString());
+          throw error;
+        }
+    }
+
+    _ecdhHelper.authValue = authValue;
+    _logger.logStep(currentStepNotifier.value!, success: true, details: authentication.method.name);
   }
 
   /// Sends confirmation PDU and waits for device confirmation
@@ -519,7 +574,6 @@ abstract class ProvisioningManager {
           if (confirmation.length != 16) {
             throw Exception('Invalid confirmation length: ${confirmation.length} bytes (expected 16)');
           }
-
           // Store the device confirmation for later validation
           // We can't validate it now because we don't have the device's random value yet
           _deviceConfirmation = confirmation;
@@ -569,7 +623,7 @@ abstract class ProvisioningManager {
 
           // Store random and confirmation values in node
           _node.provisionerRandom = Uint8List.fromList(_ecdhHelper.provisionerRandom!);
-          _node.authenticationValue = Uint8List.fromList(_ecdhHelper.authValue());
+          _node.authenticationValue = Uint8List.fromList(_ecdhHelper.authValue);
 
           _logger.log('Value: ${confirmation.toByteString()}', tag: logTag);
           _logger.log('Sending confirmation PDU', tag: logTag);
@@ -578,7 +632,11 @@ abstract class ProvisioningManager {
           _confirmationCompleter = Completer<List<int>>();
 
           await _sendProvisioningPdu(PduType.confirmation, confirmation);
-          _logger.logStep(currentStepNotifier.value!, success: true, details: 'Using CMAC-AES with AuthValue (No OOB)');
+          _logger.logStep(
+            currentStepNotifier.value!,
+            success: true,
+            details: 'Using CMAC-AES with AuthValue (${_method!.authentication.method.name})',
+          );
           return;
         } on TimeoutException catch (_) {
           // retry only on timeout
@@ -907,7 +965,10 @@ abstract class ProvisioningManager {
           _publicKeyCompleter?.complete(List<int>.from(pduData));
         case PduType.inputComplete:
           _logger.log('Received Input Complete PDU: ${pduData.toByteString()}', tag: logTag);
-          _inputCompleteCompleter?.complete();
+          final inputComplete = _inputCompleteCompleter;
+          if (inputComplete != null && !inputComplete.isCompleted) {
+            inputComplete.complete();
+          }
         case PduType.confirmation:
           _logger.log('Received Confirmation PDU: ${pduData.toByteString()}', tag: logTag);
           _deviceConfirmation = List<int>.from(pduData);

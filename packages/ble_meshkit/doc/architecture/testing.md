@@ -73,7 +73,10 @@ flowchart TB
 | `test/utils/secret_logging_test.dart` | `describeSecret`: key bytes in a debug build, a placeholder with the length otherwise |
 | `test/utils/mesh_utils_test.dart` | `MeshUtils` helpers such as combined key index and SeqAuth calculation |
 | `test/network_manager/mesh_network_manager_test.dart` | `MeshNetworkManager` reporting the error of a bearer that could not be brought up for provisioning |
-| `test/provisioning/provisioning_manager_test.dart` | Address reservation before the Provisioning Data is sent, failed reservations, a bearer that cannot restore its link, and IV state in the Provisioning Data |
+| `test/provisioning/provisioning_manager_test.dart` | Address reservation before the Provisioning Data is sent, failed reservations, a bearer that cannot restore its link, IV state in the Provisioning Data, and every OOB method end to end: Start PDU fields, a device that confirms with its own AuthValue, the Input Complete wait, the OOB public key and the rejection of methods the device does not support |
+| `test/provisioning/provisioning_authentication_test.dart` | Start PDU fields of each `ProvisioningAuthentication`, static OOB lengths and their AuthValue, OOB public key length, checks of an Output OOB entry |
+| `test/provisioning/provisioning_capabilities_test.dart` | OOB fields of the Capabilities PDU, the bit fields of public key type and static OOB type, devices that require OOB authentication |
+| `test/provisioning/auth_value_test.dart` | AuthValue encoding of the numeric, binary and alphanumeric data types against the examples of MshPRT v1.1 section 5.4.2.4.1, ranges of generated Input OOB values |
 | `test/storage/mesh_storage_test.dart` | Legacy migration, strict record validation, address reservation and exclusion, replay claims, network generation and `clear()` against the real `MeshStorage` |
 | `test/beacon/secure_network_beacon_test.dart` | Secure Network Beacon creation, authentication and parsing against specification vectors |
 | `test/beacon/iv_update_manager_test.dart` | The IV Update procedure: phases, timing rules, PDU admission and maintenance |

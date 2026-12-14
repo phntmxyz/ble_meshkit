@@ -9,8 +9,11 @@ class ProvisioningRetryConfig {
   /// Attempts to receive the Provisioning Capabilities PDU after the Invite.
   int maxCapabilitiesAttempts = 3;
 
-  /// Attempts to send the Provisioning Input Complete PDU.
-  int maxInputCompleteAttempts = 3;
+  /// How long the provisioner waits for the device's Provisioning Input Complete PDU with Input OOB authentication.
+  ///
+  /// The user enters the value at the device in this time.
+  /// The default is the 120 s that section 5.4.4 asks for as the provisioning timer with Input OOB.
+  Duration inputCompleteTimeout = const Duration(seconds: 120);
 
   /// Attempts to receive the device's Provisioning Public Key and to send the provisioner's.
   int maxPublicKeyAttempts = 3;

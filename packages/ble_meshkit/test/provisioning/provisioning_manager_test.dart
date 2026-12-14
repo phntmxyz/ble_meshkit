@@ -3,9 +3,15 @@ import 'dart:async';
 import 'package:ble_meshkit/src/beacon/iv_update_state.dart';
 import 'package:ble_meshkit/src/crypto/ecdh_helper.dart';
 import 'package:ble_meshkit/src/network_manager/mesh_network_manager.dart';
+import 'package:ble_meshkit/src/provisioning/auth_value.dart';
+import 'package:ble_meshkit/src/provisioning/provisioning_authentication.dart';
+import 'package:ble_meshkit/src/provisioning/provisioning_capabilities.dart';
+import 'package:ble_meshkit/src/provisioning/provisioning_manager.dart';
 import 'package:ble_meshkit/src/provisioning/provisioning_manager_custom.dart';
+import 'package:ble_meshkit/src/provisioning/provisioning_method.dart';
 import 'package:ble_meshkit/src/provisioning/provisioning_types.dart';
 import 'package:ble_meshkit/src/provisioning/shared.dart';
+import 'package:ble_meshkit/src/provisioning/unsupported_provisioning_method_exception.dart';
 import 'package:ble_meshkit/src/proxy/proxy_pdu_types.dart';
 import 'package:ble_meshkit/src/storage/mesh_storage.dart';
 import 'package:clock/clock.dart';
@@ -264,6 +270,403 @@ void main() {
       expect(node.flags, [plaintext[18]]);
     });
   }
+
+  group('OOB authentication', () {
+    test('without a selector the device is provisioned with No OOB', () async {
+      final sentTypes = <int>[];
+      final startPdus = <List<int>>[];
+      final manager = _manager(_device(elements: 1, sentTypes: sentTypes, startPdus: startPdus));
+
+      await manager.startProvisioning();
+
+      expect(startPdus, [
+        [0, 0, 0, 0, 0],
+      ]);
+      expect(sentTypes.last, PduType.data);
+      expect(manager.getNode().authenticationValue, List<int>.filled(16, 0));
+    });
+
+    test('static OOB confirms with the static value', () async {
+      final staticOob = List<int>.generate(16, (i) => i + 1);
+      final sentTypes = <int>[];
+      final startPdus = <List<int>>[];
+      final manager = _manager(
+        _device(
+          elements: 1,
+          sentTypes: sentTypes,
+          startPdus: startPdus,
+          capabilities: _capabilities(staticOobType: 0x01),
+          deviceAuthValue: () => staticOob,
+        ),
+        selectMethod: (_) => ProvisioningMethod(authentication: StaticOobAuthentication(staticOob)),
+      );
+
+      await manager.startProvisioning();
+
+      expect(startPdus, [
+        [0, 0, 1, 0, 0],
+      ]);
+      expect(sentTypes.last, PduType.data);
+      expect(manager.getNode().authenticationValue, staticOob);
+    });
+
+    test('a static OOB value that differs from the device one fails before Provisioning Data', () async {
+      final sentTypes = <int>[];
+      final manager = _manager(
+        _device(
+          elements: 1,
+          sentTypes: sentTypes,
+          capabilities: _capabilities(staticOobType: 0x01),
+          deviceAuthValue: () => List<int>.filled(16, 0xaa),
+        ),
+        selectMethod: (_) => ProvisioningMethod(authentication: StaticOobAuthentication(List<int>.filled(16, 0xbb))),
+      );
+
+      await expectLater(manager.startProvisioning(), throwsException);
+
+      expect(sentTypes, contains(PduType.random));
+      expect(sentTypes, isNot(contains(PduType.data)));
+    });
+
+    test('output OOB confirms with the number of blinks the user entered', () async {
+      final sentTypes = <int>[];
+      final startPdus = <List<int>>[];
+      final requests = <(OutputOOBAction, int)>[];
+      final manager = _manager(
+        _device(
+          elements: 1,
+          sentTypes: sentTypes,
+          startPdus: startPdus,
+          capabilities: _capabilities(outputSize: 2, outputActions: 0x0001 | 0x0008), // Blink, Output Numeric
+          deviceAuthValue: () => [...List<int>.filled(15, 0), 7],
+        ),
+        selectMethod: (_) {
+          return ProvisioningMethod(
+            authentication: OutputOobAuthentication(
+              action: OutputOOBAction.blink,
+              size: 1,
+              readValue: (action, size) async {
+                requests.add((action, size));
+                expect(sentTypes, contains(PduType.publicKey), reason: 'the device outputs after the key exchange');
+                expect(sentTypes, isNot(contains(PduType.confirmation)));
+                return '7';
+              },
+            ),
+          );
+        },
+      );
+
+      await manager.startProvisioning();
+
+      expect(startPdus, [
+        [0, 0, 2, 0, 1], // Output OOB, action Blink, size 1
+      ]);
+      expect(requests, [(OutputOOBAction.blink, 1)]);
+      expect(sentTypes.last, PduType.data);
+    });
+
+    test('output OOB confirms with the alphanumeric value the user entered', () async {
+      final sentTypes = <int>[];
+      final startPdus = <List<int>>[];
+      final manager = _manager(
+        _device(
+          elements: 1,
+          sentTypes: sentTypes,
+          startPdus: startPdus,
+          capabilities: _capabilities(outputSize: 8, outputActions: 0x0010), // Output Alphanumeric
+          deviceAuthValue: () => [0x41, 0x42, 0x31, 0x32, ...List<int>.filled(12, 0)], // 'AB12'
+        ),
+        selectMethod: (_) {
+          return ProvisioningMethod(
+            authentication: OutputOobAuthentication(
+              action: OutputOOBAction.outputAlphaNumeric,
+              size: 4,
+              readValue: (_, _) async => 'AB12',
+            ),
+          );
+        },
+      );
+
+      await manager.startProvisioning();
+
+      expect(startPdus, [
+        [0, 0, 2, 4, 4], // Output OOB, action Output Alphanumeric, size 4
+      ]);
+      expect(sentTypes.last, PduType.data);
+    });
+
+    test('an output OOB entry that is not a number fails before the confirmation', () async {
+      final sentTypes = <int>[];
+      final manager = _manager(
+        _device(
+          elements: 1,
+          sentTypes: sentTypes,
+          capabilities: _capabilities(outputSize: 4, outputActions: 0x0008), // Output Numeric
+        ),
+        selectMethod: (_) {
+          return ProvisioningMethod(
+            authentication: OutputOobAuthentication(
+              action: OutputOOBAction.outputNumeric,
+              size: 4,
+              readValue: (_, _) async => '12a',
+            ),
+          );
+        },
+      );
+
+      await expectLater(manager.startProvisioning(), throwsA(isA<ProvisioningException>()));
+
+      expect(sentTypes, isNot(contains(PduType.confirmation)));
+    });
+
+    for (final scenario in [
+      (action: InputOOBAction.inputNumeric, actionValue: 2, pattern: RegExp(r'^[1-9][0-9]{0,3}$')),
+      (action: InputOOBAction.push, actionValue: 0, pattern: RegExp(r'^[1-9][0-9]{0,3}$')),
+      (action: InputOOBAction.inputAlphaNumeric, actionValue: 3, pattern: RegExp(r'^[0-9A-Z]{4}$')),
+    ]) {
+      test(
+        'input OOB shows a value and confirms after the Input Complete PDU: ${scenario.action.description}',
+        () async {
+          final sentTypes = <int>[];
+          final startPdus = <List<int>>[];
+          String? shown;
+          late final ProvisioningManagerCallback device;
+          device = _device(
+            elements: 1,
+            sentTypes: sentTypes,
+            startPdus: startPdus,
+            capabilities: _capabilities(inputSize: 4, inputActions: 0x0001 | 0x0004 | 0x0008),
+            deviceAuthValue: () {
+              // The device encodes what the user entered at it.
+              if (scenario.action == InputOOBAction.inputAlphaNumeric) {
+                return AuthValue.alphanumeric(shown!);
+              }
+              return AuthValue.numeric(BigInt.parse(shown!));
+            },
+          );
+          final manager = _manager(
+            device,
+            selectMethod: (_) {
+              return ProvisioningMethod(
+                authentication: InputOobAuthentication(
+                  action: scenario.action,
+                  size: 4,
+                  showValue: (action, value) {
+                    expect(action, scenario.action);
+                    shown = value;
+                    // The user enters the value at the device, which then reports Input Complete.
+                    scheduleMicrotask(() {
+                      expect(
+                        sentTypes,
+                        isNot(contains(PduType.confirmation)),
+                        reason: 'confirmation waits for the input',
+                      );
+                      device.onReceiveData([ProxyPduType.provisioningPdu, PduType.inputComplete]);
+                    });
+                  },
+                ),
+              );
+            },
+          );
+
+          await manager.startProvisioning();
+
+          expect(startPdus, [
+            [0, 0, 3, scenario.actionValue, 4],
+          ]);
+          expect(shown, matches(scenario.pattern));
+          expect(sentTypes, isNot(contains(PduType.inputComplete)), reason: 'only the device sends Input Complete');
+          expect(sentTypes.last, PduType.data);
+        },
+      );
+    }
+
+    test('input OOB fails without the Input Complete PDU of the device', () async {
+      final sentTypes = <int>[];
+      final manager = _manager(
+        _device(
+          elements: 1,
+          sentTypes: sentTypes,
+          capabilities: _capabilities(inputSize: 4, inputActions: 0x0004), // Input Numeric
+        ),
+        selectMethod: (_) {
+          return ProvisioningMethod(
+            authentication: InputOobAuthentication(action: InputOOBAction.inputNumeric, size: 4, showValue: (_, _) {}),
+          );
+        },
+        retryConfig: ProvisioningRetryConfig()..inputCompleteTimeout = const Duration(milliseconds: 50),
+      );
+
+      await expectLater(manager.startProvisioning(), throwsException);
+
+      expect(sentTypes, isNot(contains(PduType.confirmation)));
+    });
+
+    test('public key OOB takes the device key from outside the mesh', () async {
+      final deviceKeys = ECDHHelper.newInstance()..generateKeys();
+      final sentTypes = <int>[];
+      final startPdus = <List<int>>[];
+      final manager = _manager(
+        _device(
+          elements: 1,
+          sentTypes: sentTypes,
+          startPdus: startPdus,
+          capabilities: _capabilities(publicKeyType: 0x01),
+          publicKeyOob: true,
+          deviceKeys: deviceKeys,
+        ),
+        selectMethod: (_) => ProvisioningMethod(devicePublicKey: deviceKeys.provisionerPublicKey),
+      );
+
+      await manager.startProvisioning();
+
+      expect(startPdus, [
+        [0, 1, 0, 0, 0],
+      ]);
+      expect(
+        sentTypes.where((type) => type == PduType.publicKey),
+        hasLength(1),
+        reason: 'the provisioner sends its key',
+      );
+      expect(manager.getNode().provisioneePublicKeyXY, deviceKeys.provisionerPublicKey);
+      expect(sentTypes.last, PduType.data);
+    });
+
+    test('a short static OOB value is padded with zeros like binary data', () async {
+      final sentTypes = <int>[];
+      final manager = _manager(
+        _device(
+          elements: 1,
+          sentTypes: sentTypes,
+          capabilities: _capabilities(staticOobType: 0x01),
+          // MshPRT v1.1, section 5.4.2.4.1, data type Binary: [0x12, 0x34, 0x56] becomes this AuthValue.
+          deviceAuthValue: () => [0x12, 0x34, 0x56, ...List<int>.filled(13, 0)],
+        ),
+        selectMethod: (_) => ProvisioningMethod(authentication: StaticOobAuthentication([0x12, 0x34, 0x56])),
+      );
+
+      await manager.startProvisioning();
+
+      expect(sentTypes.last, PduType.data);
+    });
+
+    for (final scenario in [
+      (
+        name: 'static OOB without static OOB information',
+        capabilities: _capabilities(),
+        method: () => ProvisioningMethod(authentication: StaticOobAuthentication(List<int>.filled(16, 1))),
+      ),
+      (
+        name: 'an output action the device does not offer',
+        capabilities: _capabilities(outputSize: 4, outputActions: 0x0001), // Blink
+        method: () {
+          return ProvisioningMethod(
+            authentication: OutputOobAuthentication(
+              action: OutputOOBAction.beep,
+              size: 1,
+              readValue: (_, _) async => '1',
+            ),
+          );
+        },
+      ),
+      (
+        name: 'an output size above the device maximum',
+        capabilities: _capabilities(outputSize: 2, outputActions: 0x0008), // Output Numeric
+        method: () {
+          return ProvisioningMethod(
+            authentication: OutputOobAuthentication(
+              action: OutputOOBAction.outputNumeric,
+              size: 3,
+              readValue: (_, _) async => '1',
+            ),
+          );
+        },
+      ),
+      (
+        name: 'an input size of zero',
+        capabilities: _capabilities(inputSize: 4, inputActions: 0x0001), // Push
+        method: () {
+          return ProvisioningMethod(
+            authentication: InputOobAuthentication(action: InputOOBAction.push, size: 0, showValue: (_, _) {}),
+          );
+        },
+      ),
+      (
+        name: 'an input action the device does not offer',
+        capabilities: _capabilities(inputSize: 4, inputActions: 0x0001), // Push
+        method: () {
+          return ProvisioningMethod(
+            authentication: InputOobAuthentication(action: InputOOBAction.twist, size: 1, showValue: (_, _) {}),
+          );
+        },
+      ),
+      (
+        name: 'an input size from the reserved range above 8',
+        capabilities: _capabilities(inputSize: 9, inputActions: 0x0008), // Input Alphanumeric
+        method: () {
+          return ProvisioningMethod(
+            authentication: InputOobAuthentication(
+              action: InputOOBAction.inputAlphaNumeric,
+              size: 9,
+              showValue: (_, _) {},
+            ),
+          );
+        },
+      ),
+      (
+        name: 'public key OOB the device does not offer',
+        capabilities: _capabilities(),
+        method: () => ProvisioningMethod(devicePublicKey: List<int>.filled(64, 1)),
+      ),
+      (
+        name: 'No OOB for a device that only accepts OOB authentication',
+        capabilities: _capabilities(staticOobType: 0x03),
+        method: ProvisioningMethod.new,
+      ),
+      (
+        // MshPRT v1.1, section 5.4.1.2: a device that only accepts OOB authentication clears the CMAC algorithm bit.
+        name: 'a device without the BTM_ECDH_P256_CMAC_AES128_AES_CCM algorithm',
+        capabilities: _capabilities(algorithms: 0x0002, staticOobType: 0x03),
+        method: () => ProvisioningMethod(authentication: StaticOobAuthentication(List<int>.filled(16, 1))),
+      ),
+    ]) {
+      test('${scenario.name} is rejected before the Start PDU', () async {
+        final sentTypes = <int>[];
+        final manager = _manager(
+          _device(elements: 1, sentTypes: sentTypes, capabilities: scenario.capabilities),
+          selectMethod: (_) => scenario.method(),
+        );
+
+        await expectLater(manager.startProvisioning(), throwsA(isA<UnsupportedProvisioningMethodException>()));
+
+        expect(sentTypes, [PduType.invite]);
+      });
+    }
+
+    test('the selector receives the parsed capabilities of the device', () async {
+      ProvisioningCapabilities? received;
+      final manager = _manager(
+        _device(
+          elements: 1,
+          sentTypes: [],
+          capabilities: _capabilities(staticOobType: 0x01, outputSize: 3, outputActions: 0x0008),
+        ),
+        selectMethod: (capabilities) {
+          received = capabilities;
+          return ProvisioningMethod();
+        },
+      );
+
+      await manager.startProvisioning();
+
+      expect(received!.availableOOBTypes, [
+        AuthenticationOOBMethod.noOob,
+        AuthenticationOOBMethod.staticOob,
+        AuthenticationOOBMethod.outputOob,
+      ]);
+      expect(received!.supportedOutputOOBActions, [OutputOOBAction.outputNumeric]);
+    });
+  });
 }
 
 /// Simulates only the device side of a full provisioning exchange.
@@ -272,13 +675,23 @@ void main() {
 /// after the device may have received it.
 ///
 /// [ensureConnected] is the bearer's link check, a bearer without one always counts as connected.
+///
+/// [capabilities] replaces the default capabilities, which offer No OOB only.
+/// [deviceAuthValue] is the AuthValue the device confirms with, without it the device uses the provisioner's.
+/// With [publicKeyOob] the device does not send its public key, the provisioner has it from outside the mesh.
+/// [startPdus] collects the parameters of the received Start PDUs.
 ProvisioningManagerCallback _device({
   required int elements,
   required List<int> sentTypes,
   bool failData = false,
   Future<void> Function()? ensureConnected,
+  List<int>? capabilities,
+  List<int> Function()? deviceAuthValue,
+  bool publicKeyOob = false,
+  List<List<int>>? startPdus,
+  ECDHHelper? deviceKeys,
 }) {
-  final peerKey = ECDHHelper.newInstance()..generateKeys();
+  final peerKey = deviceKeys ?? (ECDHHelper.newInstance()..generateKeys());
   final crypto = ECDHHelper.newInstance();
   final deviceRandom = ECDHHelper.generateRandom(16);
   late final ProvisioningManagerCallback callback;
@@ -294,12 +707,20 @@ ProvisioningManagerCallback _device({
 
       switch (data[1]) {
         case PduType.invite:
-          reply(PduType.capabilities, [elements, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+          reply(PduType.capabilities, capabilities ?? [elements, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        case PduType.start:
+          startPdus?.add(data.sublist(2));
         case PduType.publicKey:
-          reply(PduType.publicKey, peerKey.provisionerPublicKey);
+          if (!publicKeyOob) {
+            reply(PduType.publicKey, peerKey.provisionerPublicKey);
+          }
         case PduType.confirmation:
           crypto.deviceRandom = deviceRandom;
-          reply(PduType.confirmation, crypto.calculateConfirmation(forProvisioner: false));
+          final authValue = deviceAuthValue?.call();
+          reply(
+            PduType.confirmation,
+            authValue == null ? crypto.calculateConfirmation(forProvisioner: false) : _confirmWith(crypto, authValue),
+          );
         case PduType.random:
           reply(PduType.random, deviceRandom);
         case PduType.data:
@@ -312,6 +733,62 @@ ProvisioningManagerCallback _device({
     },
   );
   return callback;
+}
+
+/// The device's confirmation with its own [authValue].
+///
+/// The fake device shares the ECDH helper with the manager under test, so the helper's AuthValue is swapped for this
+/// calculation only and the manager still checks the confirmation against its own AuthValue.
+List<int> _confirmWith(ECDHHelper crypto, List<int> authValue) {
+  final provisionerAuthValue = crypto.authValue;
+  crypto.authValue = authValue;
+  try {
+    return crypto.calculateConfirmation(forProvisioner: false);
+  } finally {
+    crypto.authValue = provisionerAuthValue;
+  }
+}
+
+/// Capabilities PDU parameters of a device with one element, by default with the BTM_ECDH_P256_CMAC_AES128_AES_CCM
+/// algorithm only.
+List<int> _capabilities({
+  int algorithms = 0x0001,
+  int publicKeyType = 0,
+  int staticOobType = 0,
+  int outputSize = 0,
+  int outputActions = 0,
+  int inputSize = 0,
+  int inputActions = 0,
+}) {
+  return [
+    1, // Number of elements
+    algorithms >> 8, algorithms & 0xff,
+    publicKeyType,
+    staticOobType,
+    outputSize,
+    outputActions >> 8, outputActions & 0xff,
+    inputSize,
+    inputActions >> 8, inputActions & 0xff,
+  ];
+}
+
+ProvisioningManagerCustom _manager(
+  ProvisioningManagerCallback callback, {
+  ProvisioningMethodSelector? selectMethod,
+  ProvisioningRetryConfig? retryConfig,
+}) {
+  return ProvisioningManagerCustom(
+    deviceUuid: 'fixture',
+    config: ProvisioningConfig(
+      networkKey: List<int>.filled(16, 0),
+      unicastAddress: [0, 2],
+      ivIndex: [0, 0, 0, 0],
+      mtu: 512,
+    ),
+    retryConfig: retryConfig,
+    selectMethod: selectMethod,
+    callback: callback,
+  );
 }
 
 ({ProvisioningManagerCustom manager, List<int> sentTypes, Completer<void> disconnected}) _setup({

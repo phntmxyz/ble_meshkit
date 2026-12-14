@@ -25,13 +25,25 @@ export 'package:ble_meshkit/src/network_manager/provisioned_mesh_node.dart';
 export 'package:ble_meshkit/src/opcodes/config_message_opcodes.dart';
 export 'package:ble_meshkit/src/opcodes/directed_forwarding_opcodes.dart';
 export 'package:ble_meshkit/src/opcodes/proxy_config_message_opcodes.dart';
+export 'package:ble_meshkit/src/provisioning/auth_value.dart' show AuthValue;
+export 'package:ble_meshkit/src/provisioning/provisioning_authentication.dart'
+    show
+        InputOobAuthentication,
+        NoOobAuthentication,
+        OutputOobAuthentication,
+        ProvisioningAuthentication,
+        StaticOobAuthentication;
 export 'package:ble_meshkit/src/provisioning/provisioning_capabilities.dart';
 export 'package:ble_meshkit/src/provisioning/provisioning_logger.dart' show ProvisioningLogger, ProvisioningStep;
 export 'package:ble_meshkit/src/provisioning/provisioning_manager.dart';
 export 'package:ble_meshkit/src/provisioning/provisioning_manager_custom.dart';
+export 'package:ble_meshkit/src/provisioning/provisioning_method.dart'
+    show ProvisioningMethod, ProvisioningMethodSelector;
 export 'package:ble_meshkit/src/provisioning/provisioning_types.dart';
 export 'package:ble_meshkit/src/provisioning/sar_helper.dart';
 export 'package:ble_meshkit/src/provisioning/shared.dart';
+export 'package:ble_meshkit/src/provisioning/unsupported_provisioning_method_exception.dart'
+    show UnsupportedProvisioningMethodException;
 export 'package:ble_meshkit/src/proxy/proxy_connection_manager.dart';
 export 'package:ble_meshkit/src/proxy/proxy_connection_manager_custom.dart';
 export 'package:ble_meshkit/src/proxy/proxy_pdu_types.dart';

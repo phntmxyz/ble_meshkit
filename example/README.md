@@ -279,7 +279,7 @@ Library and example app statuses are independent; ✅ does not mean specificatio
 
 | Feature | Library implemented | Example app UI exposed | Missing or limited |
 |---|---|---|---|
-| Standard discovery and PB-GATT provisioning | ✅ Standard service discovery and GATT provisioning | ✅ Scan, auto/manual primary address, validate and retain actual element ranges, persist Device Keys | No OOB only; the library sets the IV Update flag in the Provisioning Data |
+| Standard discovery and PB-GATT provisioning | ✅ Standard service discovery and GATT provisioning | ✅ Scan, auto/manual primary address, validate and retain actual element ranges, persist Device Keys | The app provisions with No OOB only, the library also supports Static, Output and Input OOB; the library sets the IV Update flag in the Provisioning Data |
 | Mesh Proxy GATT | ✅ Standard proxy PDUs, notifications, Proxy SAR, and transport | ✅ Connect after provisioning, retry saved devices without rescanning, connect multiple proxies, and select the active send link | GATT only in this app |
 | Proxy filter | ✅ Accept/reject lists and address add/remove | ✅ Confirmed replacement and incremental edits; last reported type/count per connection | Replies must come from the edited proxy; Filter Status does not report address membership |
 | Composition Data | ✅ Standard Config request and received composition data | ✅ Read elements, SIG Model IDs, and vendor Model IDs | Vendor binding and subscription controls use standard Config messages; vendor access payloads remain opaque |
@@ -557,7 +557,7 @@ Changes to the production mesh library require agreement before implementation; 
 
 ## Boundaries
 
-- Provisioning currently uses No OOB authentication; other provisioning authentication methods are not exposed.
+- The app provisions with No OOB authentication; the OOB methods of the library are not exposed in its UI.
 - Health model controls are not implemented.
 - A full Key Refresh workflow is not implemented.
 - This example does not claim Bluetooth Mesh conformance or hardware validation; successful local checks do not establish peer interoperability.
