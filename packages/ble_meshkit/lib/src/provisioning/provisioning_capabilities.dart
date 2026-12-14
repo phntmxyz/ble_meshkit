@@ -23,9 +23,10 @@ class ProvisioningCapabilities {
         ((capabilities[1] & 0xff) << 8) | (capabilities[2] & 0xff),
       ),
       rawPublicKeyType = capabilities[3],
-      publicKeyInformationAvailable = capabilities[3] == publicKeyInformationAvailableConst,
+      publicKeyInformationAvailable = capabilities[3] & publicKeyInformationAvailableConst != 0,
       rawStaticOOBType = capabilities[4],
-      staticOOBInformationAvailable = capabilities[4] == staticOobInfoAvailableConst,
+      staticOOBInformationAvailable = capabilities[4] & staticOobInfoAvailableConst != 0,
+      isOobAuthenticationRequired = capabilities[4] & oobAuthenticationRequiredConst != 0,
       outputOOBSize = capabilities[5],
       rawOutputOOBAction = ((capabilities[6] & 0xff) << 8) | (capabilities[7] & 0xff),
       supportedOutputOOBActions = capabilities[5] == 0
@@ -37,7 +38,8 @@ class ProvisioningCapabilities {
           ? []
           : InputOOBAction.parseInputActionsFromBitMask(((capabilities[9] & 0xff) << 8) | (capabilities[10] & 0xff)),
       availableOOBTypes = _generateAvailableOOBTypes(
-        capabilities[4] == staticOobInfoAvailableConst,
+        capabilities[4] & staticOobInfoAvailableConst != 0,
+        capabilities[4] & oobAuthenticationRequiredConst != 0,
         capabilities[8] == 0
             ? []
             : InputOOBAction.parseInputActionsFromBitMask(((capabilities[9] & 0xff) << 8) | (capabilities[10] & 0xff)),
@@ -50,11 +52,14 @@ class ProvisioningCapabilities {
     }
   }
 
-  /// Value of the Public Key Type byte that tells the device offers its public key out of band.
+  /// Bit of the Public Key Type byte that tells the device offers its public key out of band.
   static const int publicKeyInformationAvailableConst = 0x01;
 
-  /// Value of the Static OOB Type byte that tells the device has static OOB information.
+  /// Bit of the Static OOB Type byte that tells the device has static OOB information.
   static const int staticOobInfoAvailableConst = 0x01;
+
+  /// Bit of the Static OOB Type byte that tells the device only accepts OOB authenticated provisioning (Mesh 1.1).
+  static const int oobAuthenticationRequiredConst = 0x02;
 
   /// Number of elements of the device, at least 1. The device consumes this many consecutive unicast addresses.
   final int numberOfElements;
@@ -68,14 +73,23 @@ class ProvisioningCapabilities {
   /// Public Key Type field as received, bit 0 tells that the device offers its public key out of band.
   final int rawPublicKeyType;
 
-  /// Whether [rawPublicKeyType] equals [publicKeyInformationAvailableConst].
+  /// Whether the [publicKeyInformationAvailableConst] bit of [rawPublicKeyType] is set.
   final bool publicKeyInformationAvailable;
 
-  /// Static OOB Type field as received, bit 0 tells that static OOB information is available.
+  /// Static OOB Type field as received.
+  ///
+  /// Bit 0 tells that static OOB information is available, bit 1 that the device only accepts OOB authenticated
+  /// provisioning.
   final int rawStaticOOBType;
 
-  /// Whether [rawStaticOOBType] equals [staticOobInfoAvailableConst].
+  /// Whether the [staticOobInfoAvailableConst] bit of [rawStaticOOBType] is set.
   final bool staticOOBInformationAvailable;
+
+  /// Whether the device only accepts OOB authenticated provisioning, the [oobAuthenticationRequiredConst] bit of
+  /// [rawStaticOOBType].
+  ///
+  /// Such a device rejects [AuthenticationOOBMethod.noOob].
+  final bool isOobAuthenticationRequired;
 
   /// Maximum size of the Output OOB value the device can display, 0 when it does not support Output OOB.
   final int outputOOBSize;
@@ -97,18 +111,20 @@ class ProvisioningCapabilities {
 
   /// Authentication methods the device supports.
   ///
-  /// Always starts with [AuthenticationOOBMethod.noOob]. Static, output and input OOB follow when the device offers them.
+  /// Starts with [AuthenticationOOBMethod.noOob] unless [isOobAuthenticationRequired]. Static, output and input OOB
+  /// follow when the device offers them.
   final List<AuthenticationOOBMethod> availableOOBTypes;
 
   /// Whether the device offers its public key out of band, which is bit 0 of [rawPublicKeyType].
-  bool get isPublicKeyOobSupported => rawPublicKeyType == 1;
+  bool get isPublicKeyOobSupported => publicKeyInformationAvailable;
 
   static List<AuthenticationOOBMethod> _generateAvailableOOBTypes(
     bool isStaticOOBAvailable,
+    bool isOobAuthenticationRequired,
     List<InputOOBAction> inputActions,
     List<OutputOOBAction> outputActions,
   ) {
-    final types = <AuthenticationOOBMethod>[AuthenticationOOBMethod.noOob];
+    final types = <AuthenticationOOBMethod>[if (!isOobAuthenticationRequired) AuthenticationOOBMethod.noOob];
 
     if (isStaticOOBAvailable) {
       types.add(AuthenticationOOBMethod.staticOob);
@@ -132,6 +148,7 @@ class ProvisioningCapabilities {
         '\n\tsupportedAlgorithmTypes: $supportedAlgorithmTypes\n\t'
         '\n\tpublicKeyInformationAvailable: $publicKeyInformationAvailable,\n\t'
         '\n\tstaticOOBInformationAvailable: $staticOOBInformationAvailable,\n\t'
+        '\n\tisOobAuthenticationRequired: $isOobAuthenticationRequired,\n\t'
         '\n\toutputOOBSize: $outputOOBSize,\n\t'
         '\n\tsupportedOutputOOBActions: $supportedOutputOOBActions,\n\t'
         '\n\tinputOOBSize: $inputOOBSize,\n\t'

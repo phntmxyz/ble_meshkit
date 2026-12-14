@@ -4,6 +4,11 @@ All notable changes to this package are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 The package follows [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- **New** `ProvisioningCapabilities.isOobAuthenticationRequired` reads the Mesh 1.1 bit for devices that only accept OOB authenticated provisioning; `availableOOBTypes` then leaves out No OOB.
+- **Fix** The public key type and static OOB type of the capabilities are read as bit fields, so a device that sets further bits is still recognized.
+
 ## 0.1.0 - 2026-12-02
 
 Initial version.
