@@ -57,7 +57,7 @@ final class StaticOobAuthentication extends ProvisioningAuthentication {
   /// Creates the authentication with the device's static OOB value [staticOob] of 1 to [maxStaticOobLength] bytes.
   ///
   /// The value is used as binary data (MshPRT v1.1, section 5.4.2.4.1): a shorter value is padded with zeros, a longer
-  /// one is cut to the AuthValue length.
+  /// one is cut to the AuthValue length of the algorithm, 16 or 32 bytes.
   /// A static OOB value of the numeric or alphanumeric type is passed as [AuthValue.numeric] or the ASCII codes of its
   /// characters.
   /// Throws an [ArgumentError] when [staticOob] is empty or longer than [maxStaticOobLength] bytes.
@@ -73,8 +73,8 @@ final class StaticOobAuthentication extends ProvisioningAuthentication {
   /// Static OOB value of the device.
   final List<int> staticOob;
 
-  /// AuthValue of [staticOob].
-  List<int> get authValue => AuthValue.binary(staticOob);
+  /// AuthValue of [staticOob] for the [algorithm].
+  List<int> authValueFor(AlgorithmType algorithm) => AuthValue.binary(staticOob, length: algorithm.authValueLength);
 
   @override
   AuthenticationOOBMethod get method => AuthenticationOOBMethod.staticOob;
@@ -137,11 +137,11 @@ final class OutputOobAuthentication extends ProvisioningAuthentication {
     }
   }
 
-  /// Returns the AuthValue of the [value] the user entered.
+  /// Returns the AuthValue for the [algorithm] of the [value] the user entered.
   ///
   /// Throws a [FormatException] when [value] is empty, longer than [size], for an alphanumeric action not made of
   /// digits and uppercase letters, or for a numeric action not a decimal number.
-  List<int> authValueOf(String value) {
+  List<int> authValueOf(String value, AlgorithmType algorithm) {
     if (value.isEmpty || value.length > size) {
       throw FormatException('The output OOB value must have 1 to $size characters', value);
     }
@@ -150,12 +150,12 @@ final class OutputOobAuthentication extends ProvisioningAuthentication {
       if (!RegExp(r'^[0-9A-Z]+$').hasMatch(value)) {
         throw FormatException('The output OOB value must only contain digits and uppercase letters', value);
       }
-      return AuthValue.alphanumeric(value);
+      return AuthValue.alphanumeric(value, length: algorithm.authValueLength);
     }
     if (!RegExp(r'^[0-9]+$').hasMatch(value)) {
       throw FormatException('The output OOB value must be a decimal number', value);
     }
-    return AuthValue.numeric(BigInt.parse(value));
+    return AuthValue.numeric(BigInt.parse(value), length: algorithm.authValueLength);
   }
 }
 
@@ -213,11 +213,11 @@ final class InputOobAuthentication extends ProvisioningAuthentication {
     return AuthValue.randomNumeric(size).toString();
   }
 
-  /// Returns the AuthValue of a [value] from [generateValue].
-  List<int> authValueOf(String value) {
+  /// Returns the AuthValue for the [algorithm] of a [value] from [generateValue].
+  List<int> authValueOf(String value, AlgorithmType algorithm) {
     if (isAlphanumeric) {
-      return AuthValue.alphanumeric(value);
+      return AuthValue.alphanumeric(value, length: algorithm.authValueLength);
     }
-    return AuthValue.numeric(BigInt.parse(value));
+    return AuthValue.numeric(BigInt.parse(value), length: algorithm.authValueLength);
   }
 }

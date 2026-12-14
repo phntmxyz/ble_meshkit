@@ -56,6 +56,9 @@ abstract class ProvisioningManager {
   /// Method of the current run, selected when the Start PDU is built.
   ProvisioningMethod? _method;
 
+  /// Algorithm of the current run, the strongest the device offers, selected when the Start PDU is built.
+  AlgorithmType? _algorithm;
+
   /// The current step of the provisioning process
   /// When the step is null, the provisioning process is not in progress
   final ValueNotifier<ProvisioningStep?> currentStepNotifier = ValueNotifier<ProvisioningStep?>(null);
@@ -126,6 +129,7 @@ abstract class ProvisioningManager {
     _provisioningIvState = null;
     _addressesReserved = false;
     _method = null;
+    _algorithm = null;
     _logger.logProvisioningStart(getNode().deviceUuid);
     await _continueWithStep(ProvisioningStep.sendInvite);
   }
@@ -353,14 +357,17 @@ abstract class ProvisioningManager {
     final method = _method = await _selectProvisioningMethod();
     final authentication = method.authentication;
 
-    const algorithm = 0x00; // BTM_ECDH_P256_CMAC_AES128_AES_CCM
+    // checkSupportedBy rejected a device without a supported algorithm. A provisioner selects the strongest offered
+    // algorithm and must not use BTM_ECDH_P256_CMAC_AES128_AES_CCM when the device offers another (section 5.4.2.3).
+    final algorithm = AlgorithmType.strongestOf(_node.provisioningCapabilities!.supportedAlgorithmTypes)!;
+    _algorithm = algorithm;
     final publicKey = method.usesPublicKeyOob ? 0x01 : 0x00;
     final authMethod = authentication.method.value;
     final authAction = authentication.actionValue;
     final authSize = authentication.size;
 
     // Format the start PDU data
-    final startData = [algorithm, publicKey, authMethod, authAction, authSize];
+    final startData = [algorithm.value, publicKey, authMethod, authAction, authSize];
 
     // Store auth method and action in node
     _node.authMethodUsed = authMethod;
@@ -368,7 +375,7 @@ abstract class ProvisioningManager {
     _node.provisioningStartPdu = Uint8List.fromList(startData);
 
     _logger.log('sending start PDU with:', tag: logTag);
-    _logger.log('  Algorithm: 0x${algorithm.toByteString()} (FIPS P-256 AES128 CMAC)', tag: logTag);
+    _logger.log('  Algorithm: 0x${algorithm.value.toByteString()} (${algorithm.name})', tag: logTag);
     _logger.log(
       '  Public Key: 0x${publicKey.toByteString()} (${method.usesPublicKeyOob ? 'OOB' : 'No OOB'})',
       tag: logTag,
@@ -388,7 +395,7 @@ abstract class ProvisioningManager {
         currentStepNotifier.value!,
         success: true,
         details:
-            'Algorithm: FIPS P-256, Public Key: ${method.usesPublicKeyOob ? 'OOB' : 'No OOB'}, '
+            'Algorithm: ${algorithm.name}, Public Key: ${method.usesPublicKeyOob ? 'OOB' : 'No OOB'}, '
             'Auth: ${authentication.method.name}',
       );
     } catch (e) {
@@ -464,7 +471,7 @@ abstract class ProvisioningManager {
           final publicKey = _ecdhHelper.provisionerPublicKey;
 
           // Store a new random value for use in confirmation
-          _ecdhHelper.provisionerRandom = ECDHHelper.generateRandom(16);
+          _ecdhHelper.provisionerRandom = ECDHHelper.generateRandom(_algorithm!.authValueLength);
 
           // Create a new completer for the public key PDU
           _publicKeyCompleter = Completer<List<int>>();
@@ -524,26 +531,27 @@ abstract class ProvisioningManager {
     currentStepNotifier.value = ProvisioningStep.authenticate;
     final logTag = currentStepNotifier.value!.name;
     final authentication = _method!.authentication;
+    final algorithm = _algorithm!;
 
     await reconnectAndRediscoverServicesIfNeeded();
 
     final List<int> authValue;
     switch (authentication) {
       case NoOobAuthentication():
-        authValue = AuthValue.none();
+        authValue = AuthValue.none(length: algorithm.authValueLength);
       case StaticOobAuthentication():
-        authValue = authentication.authValue;
+        authValue = authentication.authValueFor(algorithm);
       case OutputOobAuthentication():
         _logger.log('Waiting for the user to enter the output OOB value', tag: logTag);
         final value = await authentication.readValue(authentication.action, authentication.size);
         try {
-          authValue = authentication.authValueOf(value);
+          authValue = authentication.authValueOf(value, algorithm);
         } on FormatException catch (error, stackTrace) {
           Error.throwWithStackTrace(ProvisioningException('Invalid output OOB value: ${error.message}'), stackTrace);
         }
       case InputOobAuthentication():
         final value = authentication.generateValue();
-        authValue = authentication.authValueOf(value);
+        authValue = authentication.authValueOf(value, algorithm);
         final inputComplete = _inputCompleteCompleter = Completer<void>();
         authentication.showValue(authentication.action, value);
         _logger.log('Waiting for Input Complete PDU', tag: logTag);
@@ -581,8 +589,9 @@ abstract class ProvisioningManager {
           // Wait for confirmation
           final confirmation = await _confirmationCompleter!.future.timeout(const Duration(seconds: 10));
 
-          if (confirmation.length != 16) {
-            throw Exception('Invalid confirmation length: ${confirmation.length} bytes (expected 16)');
+          final expectedLength = _algorithm!.authValueLength;
+          if (confirmation.length != expectedLength) {
+            throw Exception('Invalid confirmation length: ${confirmation.length} bytes (expected $expectedLength)');
           }
           // A device that reflects the provisioner's confirmation would pass the check without knowing the AuthValue
           // (MshPRT v1.1, section 5.4.2.4.2).
@@ -652,7 +661,7 @@ abstract class ProvisioningManager {
           _logger.logStep(
             currentStepNotifier.value!,
             success: true,
-            details: 'Using CMAC-AES with AuthValue (${_method!.authentication.method.name})',
+            details: '${_algorithm!.name} with AuthValue (${_method!.authentication.method.name})',
           );
           return;
         } on TimeoutException catch (_) {
@@ -691,8 +700,9 @@ abstract class ProvisioningManager {
           // Wait for device random
           final deviceRandom = await _randomCompleter!.future.timeout(const Duration(seconds: 5));
 
-          if (deviceRandom.length != 16) {
-            throw Exception('Invalid device random length: ${deviceRandom.length} bytes (expected 16)');
+          final expectedLength = _algorithm!.authValueLength;
+          if (deviceRandom.length != expectedLength) {
+            throw Exception('Invalid device random length: ${deviceRandom.length} bytes (expected $expectedLength)');
           }
 
           // Store device random for confirmation calculation

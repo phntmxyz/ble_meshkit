@@ -126,4 +126,47 @@ void main() {
     final decryptedData = CryptoFunctions.aesCcmDecrypt(key, nonce, encryptedDataWithMic);
     expect(decryptedData.toByteString(), expectedDecryptedData.toByteString());
   });
+
+  group('BTM_ECDH_P256_HMAC_SHA256_AES_CCM functions with the sample data of MshPRT v1.1, section 8.17.2', () {
+    final ecdhSecret = HexUtils.fromHex('ab85843a2f6d883f62e5684b38e307335fe6e1945ecd19604105c6f23221eb69');
+    final authValue = HexUtils.fromHex('906d73a3c7a7cb3ff730dca68a46b9c18d673f50e078202311473ebbe253669f');
+    final confirmationSalt = HexUtils.fromHex('a71141ba8cb6b40f4f52b622e1c091614c73fc308f871b78ca775e769bc3ae69');
+
+    test('s2 of the confirmation inputs is the confirmation salt', () {
+      final confirmationInputs = HexUtils.fromHex(
+        '00010003000100000000000001000100002c31a47b5779809ef44cb5eaaf5c3e'
+        '43d5f8faad4a8794cb987e9b03745c78dd919512183898dfbecd52e2408e4387'
+        '1fd021109117bd3ed4eaf8437743715d4ff465e43ff23d3f1b9dc7dfc04da875'
+        '8184dbc966204796eccf0d6cf5e16500cc0201d048bcbbd899eeefc424164e33'
+        'c201c2b010ca6b4d43a8a155cad8ecb279',
+      );
+
+      expect(CryptoFunctions.s2(confirmationInputs), confirmationSalt);
+    });
+
+    test('k5 derives T and the confirmation key', () {
+      final p = utf8.encode('prck256');
+
+      expect(p, HexUtils.fromHex('7072636b323536'));
+      expect(
+        CryptoFunctions.hmacSha256(confirmationSalt, [...ecdhSecret, ...authValue]),
+        HexUtils.fromHex('bb73fb226a7a26c196f3f649bf8d208eca77ae956fc31a5ab51a47267ad41815'),
+        reason: 'K5 T',
+      );
+      expect(
+        CryptoFunctions.k5([...ecdhSecret, ...authValue], confirmationSalt, p),
+        HexUtils.fromHex('210c3c448152e8d59ef742aa7d22ee5ba59a38648bda6bf05c74f3e46fc2c0bb'),
+      );
+    });
+
+    test('HMAC-SHA-256 of the random with the confirmation key is the confirmation', () {
+      final confirmationKey = HexUtils.fromHex('210c3c448152e8d59ef742aa7d22ee5ba59a38648bda6bf05c74f3e46fc2c0bb');
+      final randomProvisioner = HexUtils.fromHex('36f968b94a13000e64b223576390db6bcc6d62f02617c369ee3f5b3e89df7e1f');
+
+      expect(
+        CryptoFunctions.hmacSha256(confirmationKey, randomProvisioner),
+        HexUtils.fromHex('c99b54617ae646f5f32cf7e1ea6fcc49fd69066078eba9580fa6c7031833e6c8'),
+      );
+    });
+  });
 }

@@ -8,9 +8,9 @@ Its goal is to make "what is still missing for 100 %" explicit and measurable.
 <!-- progress:start -->
 ## Progress
 
-**Provisioner scope (Profile spec, without node-role items):** `██████████████░░░░░░` **72 %** (81 done, 12 partial, 28 missing of 121)
+**Provisioner scope (Profile spec, without node-role items):** `███████████████░░░░░` **73 %** (82 done, 12 partial, 27 missing of 121)
 
-**Whole Profile spec (MshPRT v1.1):** `████████████░░░░░░░░` **61 %** (81 done, 12 partial, 49 missing of 142)
+**Whole Profile spec (MshPRT v1.1):** `████████████░░░░░░░░` **62 %** (82 done, 12 partial, 48 missing of 142)
 
 **SIG models (Part B):** `████████░░░░░░░░░░░░` **38 %** (8 done, 0 partial, 13 missing of 21)
 
@@ -26,7 +26,7 @@ Its goal is to make "what is still missing for 100 %" explicit and measurable.
 | 8. Network management procedures (3.11) | 3 | 2 | 3 | 8 | `█████░░░░░` 50 % |
 | 9. Foundation models: Configuration (4.3.2, 4.4.1, 4.4.2) | 20 | 2 | 2 | 24 | `█████████░` 88 % |
 | 10. Foundation models: Mesh 1.1 additions (4.3.3 to 4.3.12) | 2 | 1 | 10 | 13 | `██░░░░░░░░` 19 % |
-| 11. Provisioning (5) | 12 | 1 | 5 | 18 | `███████░░░` 69 % |
+| 11. Provisioning (5) | 13 | 1 | 4 | 18 | `████████░░` 75 % |
 | 12. Proxy protocol (6) | 5 | 0 | 5 | 10 | `█████░░░░░` 50 % |
 | 13. Low power, friend and relay features (2.2.5, node features) | 1 | 0 | 3 | 4 | `██░░░░░░░░` 25 % |
 | 14. Generic and Lighting models | 8 | 0 | 13 | 21 | `████░░░░░░` 38 % |
@@ -210,6 +210,7 @@ The package acts as a Configuration Client: it builds Get and Set messages and p
 
 - [x] PB-GATT provisioning flow: Invite, Capabilities, Start, Public Key, Confirmation, Random, Data, Complete and Failed — `provisioning/provisioning_manager.dart`
 - [x] Algorithm BTM_ECDH_P256_CMAC_AES128_AES_CCM
+- [x] Algorithm BTM_ECDH_P256_HMAC_SHA256_AES_CCM (1.1), selected when the device offers it — `crypto/ecdh_helper.dart`
 - [x] Capabilities parsing (algorithms, public key type, OOB types) — `provisioning/provisioning_capabilities.dart`
 - [x] Authentication without OOB
 - [x] Static OOB authentication — `provisioning/provisioning_authentication.dart`
@@ -221,7 +222,6 @@ The package acts as a Configuration Client: it builds Get and Set messages and p
 - [x] Provisioning over caller-supplied bearers
 - [x] SAR of Proxy PDUs for PB-GATT — `provisioning/sar_helper.dart`
 - [ ] 🟡 Provisioner address ranges — unicast ranges are used, group and scene ranges exist as data only
-- [ ] Algorithm BTM_ECDH_P256_HMAC_SHA256_AES_CCM (1.1)
 - [ ] Provisioning Records (1.1)
 - [ ] Certificate-based provisioning with device certificate retrieval (5.5, 5.6)
 - [ ] Pre-fetched out-of-band data (5.8)

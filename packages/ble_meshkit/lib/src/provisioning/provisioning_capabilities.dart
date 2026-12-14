@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'package:ble_meshkit/src/crypto/ecdh_helper.dart';
+
 /// Provisioning Capabilities PDU format:
 /// | Byte(s) | Description                | Details |
 /// |---------|----------------------------|---------|
@@ -157,13 +159,49 @@ class ProvisioningCapabilities {
   }
 }
 
-/// Provisioning algorithm that a device lists in its Provisioning Capabilities.
+/// Provisioning algorithm that a device lists in its Provisioning Capabilities (MshPRT v1.1, tables 5.21 and 5.29).
+///
+/// The values are ordered from the weakest to the strongest algorithm.
 enum AlgorithmType {
-  /// FIPS P-256 Elliptic Curve, the algorithm that the Provisioning Start PDU selects with value 0x00.
-  fipsP256EllipticCurve(name: 'FIPS P-256 Elliptic Curve', bitMask: 0x0001, value: 0x00);
+  /// BTM_ECDH_P256_CMAC_AES128_AES_CCM, with 128-bit AuthValue, randoms and confirmations.
+  btmEcdhP256CmacAes128AesCcm(
+    name: 'BTM_ECDH_P256_CMAC_AES128_AES_CCM',
+    bitMask: 0x0001,
+    value: ECDHHelper.cmacAes128AlgorithmValue,
+    authValueLength: 16,
+  ),
 
-  /// Creates an algorithm with its readable [name], its [bitMask] in the capabilities and its [value] in the Start PDU.
-  const AlgorithmType({required this.name, required this.bitMask, required this.value});
+  /// BTM_ECDH_P256_HMAC_SHA256_AES_CCM (Mesh 1.1), with 256-bit AuthValue, randoms and confirmations.
+  ///
+  /// Every Mesh 1.1 device offers it, and a provisioner must not use [btmEcdhP256CmacAes128AesCcm] when the device
+  /// offers this one (section 5.4.2.3).
+  btmEcdhP256HmacSha256AesCcm(
+    name: 'BTM_ECDH_P256_HMAC_SHA256_AES_CCM',
+    bitMask: 0x0002,
+    value: ECDHHelper.hmacSha256AlgorithmValue,
+    authValueLength: 32,
+  );
+
+  /// Creates an algorithm with its readable [name], its [bitMask] in the capabilities, its [value] in the Start PDU and
+  /// the [authValueLength] of its AuthValue.
+  const AlgorithmType({required this.name, required this.bitMask, required this.value, required this.authValueLength});
+
+  /// Former name of [btmEcdhP256CmacAes128AesCcm].
+  @Deprecated('Use btmEcdhP256CmacAes128AesCcm')
+  static const AlgorithmType fipsP256EllipticCurve = btmEcdhP256CmacAes128AesCcm;
+
+  /// Returns the strongest of the [offered] algorithms, which a provisioner should select (section 5.4.2.3).
+  ///
+  /// `null` when [offered] is empty.
+  static AlgorithmType? strongestOf(Iterable<AlgorithmType> offered) {
+    AlgorithmType? strongest;
+    for (final algorithm in offered) {
+      if (strongest == null || algorithm.index > strongest.index) {
+        strongest = algorithm;
+      }
+    }
+    return strongest;
+  }
 
   /// Readable name of the algorithm.
   final String name;
@@ -173,6 +211,9 @@ enum AlgorithmType {
 
   /// Value that selects the algorithm in the Algorithms field of the Provisioning Start PDU.
   final int value;
+
+  /// Length in bytes of the AuthValue, which is also the length of the randoms and the confirmations.
+  final int authValueLength;
 
   /// Returns the algorithms whose [bitMask] is set in [algorithmTypeValue].
   static List<AlgorithmType> getAlgorithmTypeFromBitMask(int algorithmTypeValue) {

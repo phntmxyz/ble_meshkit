@@ -54,4 +54,25 @@ void main() {
     expect(capabilities.staticOOBInformationAvailable, isFalse);
     expect(capabilities.isOobAuthenticationRequired, isTrue);
   });
+
+  test('the algorithms field lists both algorithms, from the weakest to the strongest', () {
+    final both = parse([1, 0, 0x03, 0, 0, 0, 0, 0, 0, 0, 0]);
+    final cmacOnly = parse([1, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0]);
+    final reservedOnly = parse([1, 0, 0x04, 0, 0, 0, 0, 0, 0, 0, 0]);
+
+    expect(both.supportedAlgorithmTypes, [
+      AlgorithmType.btmEcdhP256CmacAes128AesCcm,
+      AlgorithmType.btmEcdhP256HmacSha256AesCcm,
+    ]);
+    expect(AlgorithmType.strongestOf(both.supportedAlgorithmTypes), AlgorithmType.btmEcdhP256HmacSha256AesCcm);
+    expect(AlgorithmType.strongestOf(cmacOnly.supportedAlgorithmTypes), AlgorithmType.btmEcdhP256CmacAes128AesCcm);
+    expect(AlgorithmType.strongestOf(reservedOnly.supportedAlgorithmTypes), isNull);
+  });
+
+  test('the Start PDU values and AuthValue lengths of the algorithms (MshPRT v1.1, tables 5.29 and 5.21)', () {
+    expect(AlgorithmType.btmEcdhP256CmacAes128AesCcm.value, 0x00);
+    expect(AlgorithmType.btmEcdhP256CmacAes128AesCcm.authValueLength, 16);
+    expect(AlgorithmType.btmEcdhP256HmacSha256AesCcm.value, 0x01);
+    expect(AlgorithmType.btmEcdhP256HmacSha256AesCcm.authValueLength, 32);
+  });
 }

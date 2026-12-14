@@ -36,11 +36,8 @@ class ProvisioningMethod {
   /// Throws an [UnsupportedProvisioningMethodException] when the device with [capabilities] does not support this
   /// method.
   void checkSupportedBy(ProvisioningCapabilities capabilities) {
-    if (!capabilities.supportedAlgorithmTypes.contains(AlgorithmType.fipsP256EllipticCurve)) {
-      // A device that only accepts OOB authenticated provisioning clears this bit (MshPRT v1.1, section 5.4.1.2).
-      throw UnsupportedProvisioningMethodException(
-        'The device does not offer BTM_ECDH_P256_CMAC_AES128_AES_CCM, the only algorithm of this provisioner',
-      );
+    if (capabilities.supportedAlgorithmTypes.isEmpty) {
+      throw UnsupportedProvisioningMethodException('The device offers no algorithm this provisioner supports');
     }
     if (usesPublicKeyOob) {
       if (!capabilities.isPublicKeyOobSupported) {

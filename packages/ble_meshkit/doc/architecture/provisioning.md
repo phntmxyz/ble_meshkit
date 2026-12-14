@@ -178,25 +178,41 @@ Segmentation uses `SARHelper.segmentPdu`; incoming segments are reassembled unde
 | Start | `0x02` | to device | Five bytes, see [Start PDU contents](#start-pdu-contents). |
 | Public Key | `0x03` | both | 64 bytes, X then Y, 32 bytes each. With an OOB public key only the provisioner sends one. |
 | Input Complete | `0x04` | from device | Empty. Sent by the device with Input OOB once the user entered the value. |
-| Confirmation | `0x05` | both | 16 bytes, AES-CMAC value. |
-| Random | `0x06` | both | 16 random bytes. |
+| Confirmation | `0x05` | both | 16 bytes AES-CMAC value, or 32 bytes HMAC-SHA-256 value with `BTM_ECDH_P256_HMAC_SHA256_AES_CCM`. |
+| Random | `0x06` | both | 16 random bytes, or 32 with `BTM_ECDH_P256_HMAC_SHA256_AES_CCM`. |
 | Data | `0x07` | to device | 25 bytes encrypted data plus 8 bytes MIC, 33 bytes. |
 | Complete | `0x08` | from device | Empty. |
 | Failed | `0x09` | from device | One byte `PduErrorCode`. |
 
 ### Start PDU contents
 
-`_sendStart` builds the five fields from the `ProvisioningMethod` that the selector returned for the received capabilities.
+`_sendStart` builds the five fields from the `ProvisioningMethod` that the selector returned for the received capabilities and from the algorithm it selects.
 
 | Field | Value sent | Meaning (Mesh Protocol 1.1, section 5.4.1.3) |
 |---|---|---|
-| Algorithm | `0x00` | `BTM_ECDH_P256_CMAC_AES128_AES_CCM`, the only supported algorithm |
+| Algorithm | `AlgorithmType.value` of the strongest offered algorithm | `0x00` `BTM_ECDH_P256_CMAC_AES128_AES_CCM`, `0x01` `BTM_ECDH_P256_HMAC_SHA256_AES_CCM` |
 | Public Key | `0x00`, or `0x01` when `ProvisioningMethod.devicePublicKey` is set | Public key over the bearer, or out of band |
 | Authentication Method | `ProvisioningAuthentication.method.value` | `0x00` No OOB, `0x01` Static, `0x02` Output, `0x03` Input |
 | Authentication Action | `ProvisioningAuthentication.actionValue` | Bit index of the Output or Input OOB action, `0x00` otherwise |
 | Authentication Size | `ProvisioningAuthentication.size` | Digits or characters of the Output or Input OOB value, `0x00` otherwise |
 
-The same five bytes are stored in `ECDHHelper.startPdu` because they are an input to the confirmation salt.
+The same five bytes are stored in `ECDHHelper.startPdu` because they are an input to the confirmation salt, and its Algorithm field tells `ECDHHelper` which confirmation calculation to use.
+
+### Algorithm selection
+
+`AlgorithmType` lists both algorithms of section 5.4.1.2, ordered from the weakest to the strongest, with their bit in the capabilities, their Start PDU value and their `authValueLength`.
+Section 5.4.2.3 requires a provisioner to support both, to select the strongest offered one and not to use `BTM_ECDH_P256_CMAC_AES128_AES_CCM` when the device offers another; every Mesh 1.1 device sets the HMAC-SHA-256 bit.
+`_sendStart` therefore takes `AlgorithmType.strongestOf(capabilities.supportedAlgorithmTypes)`; the application does not choose the algorithm.
+A device that only accepts OOB authenticated provisioning clears the CMAC bit, so it is provisioned with HMAC-SHA-256 and one of the OOB methods.
+`ProvisioningMethod.checkSupportedBy` rejects a device that offers neither algorithm.
+
+| | `BTM_ECDH_P256_CMAC_AES128_AES_CCM` | `BTM_ECDH_P256_HMAC_SHA256_AES_CCM` |
+|---|---|---|
+| AuthValue, randoms, confirmations | 16 bytes | 32 bytes |
+| ConfirmationSalt | `s1(ConfirmationInputs)`, 16 bytes | `s2(ConfirmationInputs)`, 32 bytes |
+| ConfirmationKey | `k1(ECDHSecret, ConfirmationSalt, "prck")` | `k5(ECDHSecret \|\| AuthValue, ConfirmationSalt, "prck256")` |
+| Confirmation | `AES-CMAC(ConfirmationKey, Random \|\| AuthValue)` | `HMAC-SHA-256(ConfirmationKey, Random)` |
+| Session key, nonce, device key | `k1` with `ProvisioningSalt = s1(ConfirmationSalt \|\| RandomProvisioner \|\| RandomDevice)` | Same formulas, with the longer salt and randoms |
 
 ## Authentication and OOB
 
@@ -237,19 +253,20 @@ classDiagram
 ### Validation before the Start PDU
 
 `ProvisioningMethod.checkSupportedBy` runs before anything is sent and throws `UnsupportedProvisioningMethodException` when the device does not support the method.
-It rejects a device without `BTM_ECDH_P256_CMAC_AES128_AES_CCM`, static OOB without static OOB information, an Output or Input OOB action the device does not list, a size outside 1 to the device's maximum size, an OOB public key the device does not offer, and No OOB for a device with `isOobAuthenticationRequired`.
+It rejects a device that offers no supported algorithm, static OOB without static OOB information, an Output or Input OOB action the device does not list, a size outside 1 to the device's maximum size, an OOB public key the device does not offer, and No OOB for a device with `isOobAuthenticationRequired`.
 The size is also capped at `ProvisioningAuthentication.maxOobSize` (8), because sizes from 9 are reserved (section 5.4.1.3, tables 5.33 and 5.35) even if a device reports one.
 Checking before the Start PDU gives the application a precise reason instead of a `Failed` PDU with `Invalid Format` from the device.
 Constructor arguments that are wrong regardless of the device, such as a static OOB value that is empty or longer than `StaticOobAuthentication.maxStaticOobLength` (32 bytes, section 5.4.1.2) or an OOB public key that is not 64 bytes, throw `ArgumentError`.
 
 ### AuthValue encoding
 
-`AuthValue` encodes a value to the 16 bytes of the CMAC algorithm, for the three data types of section 5.4.2.4.1.
+`AuthValue` encodes a value to the `authValueLength` of the selected algorithm, 16 or 32 bytes, for the three data types of section 5.4.2.4.1.
+The authentications take the algorithm when they build the AuthValue (`StaticOobAuthentication.authValueFor`, `authValueOf` of Output and Input OOB), because it is only known once the capabilities are parsed.
 
 | Data type | Used by | Encoding | Example from section 5.4.2.4.1 |
 |---|---|---|---|
-| Numeric | No OOB (the value 0), blink, beep, vibrate, push, twist, numbers | Unsigned 128-bit number, big endian | `019655` is `00 .. 00 4C C7` |
-| Binary | Static OOB | The bytes, padded with zeros on the right or cut after 16 bytes | `12 34 56` is `12 34 56 00 .. 00` |
+| Numeric | No OOB (the value 0), blink, beep, vibrate, push, twist, numbers | Unsigned number of the AuthValue length, big endian | `019655` is `00 .. 00 4C C7` |
+| Binary | Static OOB | The bytes, padded with zeros on the right or cut after the AuthValue length | `12 34 56` is `12 34 56 00 .. 00` |
 | Alphanumeric | Output and Input Alphanumeric | The ASCII codes as binary data | `123ABC` is `31 32 33 41 42 43 00 .. 00` |
 
 The specification transfers the data type of a static OOB value out of band; `StaticOobAuthentication` takes the bytes, so a numeric or alphanumeric static value is passed as `AuthValue.numeric` or the ASCII codes of its characters.
@@ -280,11 +297,11 @@ The formulas follow Mesh Protocol 1.1, sections 5.4.2.4 and 5.4.2.5.
 | Key pair | New P-256 key pair per run, generated in the `sendPublicKey` step | `ECDHHelper.generateKeys` |
 | ECDHSecret | X coordinate of `d * devicePublicKey`, 32 bytes | `ECDHHelper.sharedSecret` |
 | ConfirmationInputs | `InvitePDUValue (1) \|\| CapabilitiesPDUValue (11) \|\| StartPDUValue (5) \|\| PublicKeyProvisioner (64) \|\| PublicKeyDevice (64)` | `_confirmationSalt` |
-| ConfirmationSalt | `s1(ConfirmationInputs)` | `_confirmationSalt` |
-| ConfirmationKey | `k1(ECDHSecret, ConfirmationSalt, "prck")` | `calculateConfirmation` |
+| ConfirmationSalt | `s1(ConfirmationInputs)`, or `s2` with HMAC-SHA-256 | `_confirmationSalt` |
+| ConfirmationKey | `k1(ECDHSecret, ConfirmationSalt, "prck")`, or `k5(ECDHSecret \|\| AuthValue, ConfirmationSalt, "prck256")` with HMAC-SHA-256 | `calculateConfirmation` |
 | AuthValue | Set in the `authenticate` step from the selected method, see [AuthValue encoding](#authvalue-encoding) | `ECDHHelper.authValue` |
-| ConfirmationProvisioner | `AES-CMAC(ConfirmationKey, RandomProvisioner \|\| AuthValue)` | `calculateConfirmation(forProvisioner: true)` |
-| ConfirmationDevice (expected) | `AES-CMAC(ConfirmationKey, RandomDevice \|\| AuthValue)` | `calculateConfirmation(forProvisioner: false)` |
+| ConfirmationProvisioner | `AES-CMAC(ConfirmationKey, RandomProvisioner \|\| AuthValue)`, or `HMAC-SHA-256(ConfirmationKey, RandomProvisioner)` | `calculateConfirmation(forProvisioner: true)` |
+| ConfirmationDevice (expected) | `AES-CMAC(ConfirmationKey, RandomDevice \|\| AuthValue)`, or `HMAC-SHA-256(ConfirmationKey, RandomDevice)` | `calculateConfirmation(forProvisioner: false)` |
 | ProvisioningSalt | `s1(ConfirmationSalt \|\| RandomProvisioner \|\| RandomDevice)` | inline in each derivation |
 | SessionKey | `k1(ECDHSecret, ProvisioningSalt, "prsk")` | `calculateSessionKey` |
 | SessionNonce | Last 13 bytes of `k1(ECDHSecret, ProvisioningSalt, "prsn")` | `calculateSessionNonce` |
@@ -296,7 +313,7 @@ Neither the type byte nor any Proxy framing enters the hash input.
 
 ### Order of operations
 
-1. The provisioner generates its key pair and a fresh 16-byte random value, then sends its public key.
+1. The provisioner generates its key pair and a fresh random value of the algorithm's `authValueLength`, then sends its public key.
 2. After the device public key arrives, or is taken from the OOB public key, the shared secret is computed and stored on the node.
 3. The `authenticate` step sets `ECDHHelper.authValue` for the selected method.
 4. The provisioner sends `ConfirmationProvisioner` before it knows `RandomDevice`; the device confirmation is only stored.
@@ -304,7 +321,7 @@ Neither the type byte nor any Proxy framing enters the hash input.
 6. A mismatch, for example after a wrong OOB value, throws an `Exception` and ends the run; a match triggers `generateDeviceKey`, and the result is stored in `UnprovisionedMeshNode.deviceKey`.
 
 The random generator is a `FortunaRandom` seeded once per process from `Random.secure()`.
-It produces the ECDH key material indirectly (through the key generator), the 16-byte provisioning random, the network key and the application key.
+It produces the ECDH key material indirectly (through the key generator), the provisioning random, the network key and the application key.
 
 ## Provisioning data
 
@@ -445,11 +462,11 @@ sequenceDiagram
   PM->>Dev: Invite (attention 10 s)
   Dev-->>PM: Capabilities (11 bytes)
   PM->>App: selectMethod(capabilities), No OOB without a selector
-  PM->>Dev: Start (alg 0, key 0, auth 0, 0, 0)
+  PM->>Dev: Start (strongest offered algorithm, key 0, auth 0, 0, 0)
   PM->>Dev: Public Key (64 bytes)
   Dev-->>PM: Public Key (64 bytes)
   Note over PM: ECDHSecret, ConfirmationSalt, ConfirmationKey, AuthValue
-  PM->>Dev: Confirmation (CMAC of random + AuthValue)
+  PM->>Dev: Confirmation (CMAC or HMAC-SHA-256 with random and AuthValue)
   Dev-->>PM: Confirmation
   PM->>Dev: Random
   Dev-->>PM: Random
@@ -519,7 +536,7 @@ sequenceDiagram
   App->>User: push the button 42 times
   User->>Dev: pushes 42 times
   Dev-->>PM: Input Complete
-  PM->>Dev: Confirmation (CMAC of random + AuthValue of 42)
+  PM->>Dev: Confirmation (with the AuthValue of 42)
   Note over PM,Dev: Random exchange and Data as in the success diagram
 ```
 
@@ -531,9 +548,6 @@ Verified against the current source:
 
 - Only the Provisioner role; there is no Provisionee implementation.
 - Only PB-GATT, no PB-ADV and no PB-Remote bearer.
-- Only the algorithm `BTM_ECDH_P256_CMAC_AES128_AES_CCM`.
-  `BTM_ECDH_P256_HMAC_SHA256_AES_CCM` (algorithm `0x01`) is absent; `AlgorithmType` has a single value and there is no HMAC-SHA-256, `s2` or `k5` implementation.
-  Section 5.4.1.2 requires a device that only accepts OOB authenticated provisioning to clear the CMAC bit, so such devices cannot be provisioned yet; `checkSupportedBy` rejects them with `UnsupportedProvisioningMethodException`.
 - No Provisioning Records, certificate-based provisioning or pre-fetched OOB data.
 - Provisioning data always uses NetKey Index `0` and never sets the Key Refresh flag.
 - No Unprovisioned Device beacon handling; discovery is the caller's responsibility.
@@ -543,9 +557,6 @@ See the provisioning section of the [feature checklist](../feature_checklist.md)
 
 ## Known limitations
 
-- The algorithm is not chosen from the Capabilities PDU.
-  Section 5.4.2.3 requires a provisioner to support all algorithms, to select the strongest offered one and not to use the CMAC algorithm if another is offered.
-  Section 5.4.1.2 requires every device to set the HMAC-SHA-256 bit, so against a Mesh 1.1 device this provisioner always uses the weaker algorithm the specification forbids; a device that clears the CMAC bit is rejected before the Start PDU.
 - No overall provisioning timer.
   Section 5.4.4 asks for a provisioning timer of at least 60 s, and 120 s with Output or Input OOB; the implementation only has the per-step timeouts above.
 - On failure the provisioner is expected to disconnect the bearer (section 5.4.4).
@@ -556,7 +567,7 @@ See the provisioning section of the [feature checklist](../feature_checklist.md)
 - `ProvisioningManagerCallback.receiveData` calls `asBroadcastStream()` on a single-subscription controller each time it is read.
   After a first `startProvisioning` cancels its subscription, reading the getter again throws `StateError: Stream has already been listened to`, so a callback object is effectively single-use and each attempt needs a new one.
 - `SARHelper.segmentPdu` sizes the last segment as `total % maxSegmentPayloadSize` plus the header byte; when the PDU length is an exact multiple of the segment payload that buffer only holds the header and `setAll` raises a `RangeError`.
-  None of the provisioning PDU sizes including the type byte (2, 6, 17, 34 and 65 bytes) hit this with a payload MTU of at least 20, so it is latent.
+  None of the provisioning PDU sizes including the type byte (2, 6, 17, 33, 34 and 65 bytes) hit this with a payload MTU of at least 20, so it is latent.
 - `MeshNetworkManager.provisionDeviceWith` keeps a stale manager in its field after a run until `cleanupProvisioningManager` is called; if `createProvisioningManager` throws, the listeners of that earlier manager are removed.
 - `ECDHHelper.instance()` is a process-wide singleton shared by all managers, so two provisioning runs must not overlap.
 - Key material appears in trace-level logs: the network key, the key index and the encrypted data in `_sendProvisioningData`, and the derived device key in `provisionDeviceWith`.
@@ -571,6 +582,7 @@ See the provisioning section of the [feature checklist](../feature_checklist.md)
 - Do not add external cancel or reset APIs to recover from a failed run; the `finally` blocks and the abort of pending completers are the cleanup path, and a retry creates a new manager.
 - The confirmation comparison must stay constant-time (`_constantTimeListEquals`).
 - Every run sets `ECDHHelper.authValue` in the `authenticate` step, because the singleton would otherwise carry the AuthValue of an earlier run into the next.
+- `ECDHHelper` reads the algorithm from the Algorithm field of `startPdu` instead of keeping its own copy, so a run cannot calculate with the algorithm of an earlier run; the AuthValue must have that algorithm's `authValueLength`, or `calculateConfirmation` throws.
 - Validate an OOB method against the capabilities before the Start PDU (`checkSupportedBy`); the Start PDU is part of the confirmation inputs, so it cannot be corrected later in a run.
 - Check every device public key with `ECDHHelper.isValidPublicKey` and against the provisioner key before the ECDH calculation, whether it came over the bearer or out of band (section 5.4.2.3); a point off the curve lets a peer learn bits of the private key.
 - Reject a device confirmation equal to the provisioner's (section 5.4.2.4.2); a device that reflects the confirmation would otherwise pass without knowing the AuthValue.

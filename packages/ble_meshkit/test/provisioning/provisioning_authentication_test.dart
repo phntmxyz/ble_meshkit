@@ -22,11 +22,18 @@ void main() {
       expect([input.method.value, input.actionValue, input.size], [3, 1, 2]);
     });
 
-    test('a static OOB value has 1 to 32 bytes and becomes a 16-byte AuthValue', () {
+    test('a static OOB value has 1 to 32 bytes and becomes an AuthValue of the algorithm length', () {
+      const cmac = AlgorithmType.btmEcdhP256CmacAes128AesCcm;
+      const hmac = AlgorithmType.btmEcdhP256HmacSha256AesCcm;
+      final short = StaticOobAuthentication([0x12, 0x34, 0x56]);
+      final full = StaticOobAuthentication(List<int>.generate(32, (i) => i));
+
       expect(() => StaticOobAuthentication([]), throwsArgumentError);
       expect(() => StaticOobAuthentication(List<int>.filled(33, 1)), throwsArgumentError);
-      expect(StaticOobAuthentication([0x12, 0x34, 0x56]).authValue, [0x12, 0x34, 0x56, ...List<int>.filled(13, 0)]);
-      expect(StaticOobAuthentication(List<int>.generate(32, (i) => i)).authValue, List<int>.generate(16, (i) => i));
+      expect(short.authValueFor(cmac), [0x12, 0x34, 0x56, ...List<int>.filled(13, 0)]);
+      expect(short.authValueFor(hmac), [0x12, 0x34, 0x56, ...List<int>.filled(29, 0)]);
+      expect(full.authValueFor(cmac), List<int>.generate(16, (i) => i));
+      expect(full.authValueFor(hmac), List<int>.generate(32, (i) => i));
     });
 
     test('an output OOB entry is checked against the action and size', () {
@@ -41,13 +48,22 @@ void main() {
         readValue: (_, _) async => '',
       );
 
-      expect(numeric.authValueOf('0042'), [...List<int>.filled(15, 0), 42]);
-      expect(() => numeric.authValueOf(''), throwsFormatException);
-      expect(() => numeric.authValueOf('12345'), throwsFormatException);
-      expect(() => numeric.authValueOf('-1'), throwsFormatException);
-      expect(alphanumeric.authValueOf('AB'), [0x41, 0x42, ...List<int>.filled(14, 0)]);
-      expect(() => alphanumeric.authValueOf('ÄB'), throwsFormatException);
-      expect(() => alphanumeric.authValueOf('ab'), throwsFormatException, reason: 'devices output uppercase letters');
+      const cmac = AlgorithmType.btmEcdhP256CmacAes128AesCcm;
+      const hmac = AlgorithmType.btmEcdhP256HmacSha256AesCcm;
+
+      expect(numeric.authValueOf('0042', cmac), [...List<int>.filled(15, 0), 42]);
+      expect(numeric.authValueOf('0042', hmac), [...List<int>.filled(31, 0), 42]);
+      expect(() => numeric.authValueOf('', cmac), throwsFormatException);
+      expect(() => numeric.authValueOf('12345', cmac), throwsFormatException);
+      expect(() => numeric.authValueOf('-1', cmac), throwsFormatException);
+      expect(alphanumeric.authValueOf('AB', cmac), [0x41, 0x42, ...List<int>.filled(14, 0)]);
+      expect(alphanumeric.authValueOf('AB', hmac), [0x41, 0x42, ...List<int>.filled(30, 0)]);
+      expect(() => alphanumeric.authValueOf('ÄB', cmac), throwsFormatException);
+      expect(
+        () => alphanumeric.authValueOf('ab', cmac),
+        throwsFormatException,
+        reason: 'devices output uppercase letters',
+      );
     });
 
     test('a device public key from outside the mesh must have 64 bytes', () {

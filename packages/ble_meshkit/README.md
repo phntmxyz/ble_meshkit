@@ -34,7 +34,7 @@ await networkManager.provisionDevice(
 );
 ```
 
-Only the `BTM_ECDH_P256_CMAC_AES128_AES_CCM` algorithm is implemented, see [Provisioning](doc/architecture/provisioning.md#authentication-and-oob).
+Both provisioning algorithms are implemented, `BTM_ECDH_P256_CMAC_AES128_AES_CCM` and `BTM_ECDH_P256_HMAC_SHA256_AES_CCM`; the provisioner selects the strongest one the device offers, see [Provisioning](doc/architecture/provisioning.md#algorithm-selection).
 The keys of a network are stored with `shared_preferences`.
 The package adds no encryption of its own, it relies on the app sandbox and the storage encryption of the platform.
 [Security](doc/architecture/security.md) describes the key handling, what is not implemented and the known limitations.
