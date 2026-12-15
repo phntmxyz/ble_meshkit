@@ -14,11 +14,15 @@ class ProvisioningAddressDialog extends StatefulWidget {
   /// Selects the address and whether to set up models immediately after provisioning.
   ///
   /// Once the device reported its capabilities, a [ProvisioningMethodDialog] asks for the OOB authentication.
+  /// The later dialogs and the result open on the navigator and messenger of [context], because the widget of
+  /// [context] itself is replaced while the page shows the provisioning progress.
   static Future<void> show(
     BuildContext context, {
     required MeshController controller,
     required DiscoveredMeshDevice device,
   }) async {
+    final navigator = Navigator.of(context);
+    final messenger = ScaffoldMessenger.of(context);
     final selection = await showDialog<({int? address, bool setupAutomatically})>(
       context: context,
       builder: (context) => ProvisioningAddressDialog(controller: controller, device: device),
@@ -28,11 +32,13 @@ class ProvisioningAddressDialog extends StatefulWidget {
         device,
         unicastAddress: selection.address,
         setupAutomatically: selection.setupAutomatically,
-        selectMethod: (caps) => ProvisioningMethodDialog.select(context, caps),
+        selectMethod: (caps) {
+          return ProvisioningMethodDialog.select(navigator.context, caps, step: controller.network.provisioningStep);
+        },
       );
-      if (address != null && context.mounted) {
+      if (address != null && navigator.mounted) {
         if (controller.lastActionSucceeded) {
-          ScaffoldMessenger.of(context).showSnackBar(
+          messenger.showSnackBar(
             SnackBar(
               content: Text(
                 selection.setupAutomatically

@@ -1,4 +1,5 @@
 import 'package:ble_meshkit/ble_meshkit.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Selects the OOB authentication and the source of the device public key once the device reported its capabilities.
@@ -12,9 +13,14 @@ class ProvisioningMethodDialog extends StatefulWidget {
 
   /// Asks the user for the provisioning method of a device with [capabilities].
   ///
-  /// The later output and input OOB dialogs open on [context].
+  /// The later output and input OOB dialogs open on [context] and close themselves once [step] leaves
+  /// [ProvisioningStep.authenticate], so an input OOB value is not left on screen after the device took it.
   /// Throws a [StateError] when the user cancels, which stops the provisioning.
-  static Future<ProvisioningMethod> select(BuildContext context, ProvisioningCapabilities capabilities) async {
+  static Future<ProvisioningMethod> select(
+    BuildContext context,
+    ProvisioningCapabilities capabilities, {
+    required ValueListenable<ProvisioningStep?> step,
+  }) async {
     if (!context.mounted) {
       throw StateError('Provisioning canceled: the page closed');
     }
@@ -33,12 +39,12 @@ class ProvisioningMethodDialog extends StatefulWidget {
         AuthenticationOOBMethod.outputOob => OutputOobAuthentication(
           action: selection.outputAction!,
           size: selection.size,
-          readValue: (action, size) => _readOutputValue(context, action, size),
+          readValue: (action, size) => _readOutputValue(context, step, action, size),
         ),
         AuthenticationOOBMethod.inputOob => InputOobAuthentication(
           action: selection.inputAction!,
           size: selection.size,
-          showValue: (action, value) => _showInputValue(context, action, value),
+          showValue: (action, value) => _showInputValue(context, step, action, value),
         ),
       },
       devicePublicKey: selection.devicePublicKey,
@@ -245,14 +251,24 @@ class _SizeField extends StatelessWidget {
 }
 
 /// Asks the user for the value the device outputs, the provisioning waits for it.
-Future<String> _readOutputValue(BuildContext context, OutputOOBAction action, int size) async {
+Future<String> _readOutputValue(
+  BuildContext context,
+  ValueListenable<ProvisioningStep?> step,
+  OutputOOBAction action,
+  int size,
+) async {
   if (!context.mounted) {
     throw StateError('Provisioning canceled: the page closed');
   }
   final value = await showDialog<String>(
     context: context,
     barrierDismissible: false,
-    builder: (context) => _OutputValueDialog(action: action, size: size),
+    builder: (context) {
+      return _AuthenticationDialogScope(
+        step: step,
+        child: _OutputValueDialog(action: action, size: size),
+      );
+    },
   );
   if (value == null) {
     throw StateError('Provisioning canceled before the output OOB value was entered');
@@ -261,28 +277,82 @@ Future<String> _readOutputValue(BuildContext context, OutputOOBAction action, in
 }
 
 /// Shows the user the value to enter at the device; the device tells the provisioning when it has it.
-void _showInputValue(BuildContext context, InputOOBAction action, String value) {
+void _showInputValue(
+  BuildContext context,
+  ValueListenable<ProvisioningStep?> step,
+  InputOOBAction action,
+  String value,
+) {
   if (!context.mounted) {
     return;
   }
   showDialog<void>(
     context: context,
     builder: (context) {
-      return AlertDialog(
-        title: const Text('Enter the value at the device'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SelectableText(value, style: Theme.of(context).textTheme.displaySmall),
-            const SizedBox(height: 12),
-            Text(_inputInstruction(action, value)),
-          ],
+      return _AuthenticationDialogScope(
+        step: step,
+        child: AlertDialog(
+          title: const Text('Enter the value at the device'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SelectableText(value, style: Theme.of(context).textTheme.displaySmall?.merge(_valueStyle)),
+              const SizedBox(height: 12),
+              Text(_inputInstruction(action, value)),
+            ],
+          ),
+          actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close'))],
         ),
-        actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close'))],
       );
     },
   );
+}
+
+/// Closes the dialog around [child] once [step] leaves [ProvisioningStep.authenticate].
+///
+/// The provisioning has then taken the value, failed or timed out, so the dialog has nothing left to do.
+class _AuthenticationDialogScope extends StatefulWidget {
+  const _AuthenticationDialogScope({required this.step, required this.child});
+
+  final ValueListenable<ProvisioningStep?> step;
+  final Widget child;
+
+  @override
+  State<_AuthenticationDialogScope> createState() => _AuthenticationDialogScopeState();
+}
+
+class _AuthenticationDialogScopeState extends State<_AuthenticationDialogScope> {
+  @override
+  void initState() {
+    super.initState();
+    widget.step.addListener(_closeAfterAuthentication);
+  }
+
+  @override
+  void dispose() {
+    widget.step.removeListener(_closeAfterAuthentication);
+    super.dispose();
+  }
+
+  void _closeAfterAuthentication() {
+    if (widget.step.value == ProvisioningStep.authenticate) {
+      return;
+    }
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isActive) {
+      return;
+    }
+    widget.step.removeListener(_closeAfterAuthentication);
+    if (route.isCurrent) {
+      Navigator.of(context).pop();
+    } else {
+      Navigator.of(context).removeRoute(route);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 class _OutputValueDialog extends StatefulWidget {
@@ -343,6 +413,7 @@ class _OutputValueDialogState extends State<_OutputValueDialog> {
               decoration: InputDecoration(labelText: 'Output OOB value', helperText: 'Up to ${widget.size} characters'),
               keyboardType: _alphanumeric ? TextInputType.text : TextInputType.number,
               textCapitalization: TextCapitalization.characters,
+              style: _valueStyle,
               validator: _validate,
               onFieldSubmitted: (_) => _confirm(),
             ),
@@ -413,6 +484,12 @@ String _inputInstruction(InputOOBAction action, String value) {
     InputOOBAction.noInput => 'Enter $value at the device.',
   };
 }
+
+/// Monospace style of OOB values, which tells the letter O from the digit 0 of an alphanumeric value.
+///
+/// Menlo comes first because Apple platforms resolve the generic `monospace` family to the proportional system font;
+/// Android and Linux use `monospace`, Windows Courier New.
+const _valueStyle = TextStyle(fontFamily: 'Menlo', fontFamilyFallback: ['monospace', 'Courier New']);
 
 final _hexSeparators = RegExp(r'[\s:]');
 final _hexDigits = RegExp(r'^[0-9a-fA-F]*$');

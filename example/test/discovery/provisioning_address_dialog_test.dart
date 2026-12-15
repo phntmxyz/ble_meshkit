@@ -83,7 +83,9 @@ void main() {
     expect(tester.state<FormFieldState<String>>(find.byType(TextFormField)).hasError, isTrue);
   });
 
-  testWidgets('asks for the OOB method once the device reported its capabilities and starts with it', (tester) async {
+  testWidgets('asks for the OOB method once the device reported its capabilities, also after its row was rebuilt', (
+    tester,
+  ) async {
     FakeGattEvents.install();
     final (:controller, :scanner) = await _setup(tester);
     final device = FakeProvisioningDevice(id: 'oob-lamp');
@@ -104,7 +106,11 @@ void main() {
     scanner.results.add([_result(device: device)]);
     await tester.pumpWidget(
       MaterialApp(
-        home: Scaffold(body: DiscoveryPage(controller: controller)),
+        // Rebuilds on every controller change like the app, which replaces the device row while provisioning.
+        home: ListenableBuilder(
+          listenable: controller,
+          builder: (context, _) => Scaffold(body: DiscoveryPage(controller: controller)),
+        ),
       ),
     );
     await tester.pump();
@@ -118,9 +124,10 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Provision').last);
     await _pumpUntil(tester, () => find.text('Provisioning method').evaluate().isNotEmpty);
     await tester.tap(find.byType(DropdownButtonFormField<AuthenticationOOBMethod>));
-    await tester.pumpAndSettle();
+    // The progress bar of the busy page never settles.
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(find.text('Static OOB').last);
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.enterText(find.byType(TextFormField), '00112233445566778899aabbccddeeff');
     await tester.tap(find.text('Start'));
     await _pumpUntil(tester, () => !controller.busy);
