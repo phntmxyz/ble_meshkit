@@ -28,6 +28,8 @@ dev_dependencies:
   flutter_blue_max_platform_interface: ^6.1.0
   flutter_test:
     sdk: flutter
+  integration_test:
+    sdk: flutter
   lint: ^2.10.0
   shared_preferences_platform_interface: any
 

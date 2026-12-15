@@ -14,7 +14,27 @@ It provisions devices over PB-GATT, configures nodes with the Configuration Clie
 It does not implement the node (server) role, relay, friendship, advertising bearers or Key Refresh.
 The [feature checklist](doc/feature_checklist.md) tracks every feature against the Bluetooth Mesh Protocol Specification 1.1 with progress per chapter.
 
-Provisioning authenticates without OOB, the OOB methods are not implemented.
+Provisioning authenticates with No OOB, Static OOB, Output OOB or Input OOB and can take the device's public key out of band.
+The application chooses the method once the device's capabilities are known:
+
+```dart
+await networkManager.provisionDevice(
+  deviceId: deviceId,
+  config: config,
+  callback: bearer,
+  selectMethod: (capabilities) {
+    return ProvisioningMethod(
+      authentication: OutputOobAuthentication(
+        action: OutputOOBAction.outputNumeric,
+        size: capabilities.outputOOBSize,
+        readValue: (action, size) => askUserForNumber(size),
+      ),
+    );
+  },
+);
+```
+
+Both provisioning algorithms are implemented, `BTM_ECDH_P256_CMAC_AES128_AES_CCM` and `BTM_ECDH_P256_HMAC_SHA256_AES_CCM`; the provisioner selects the strongest one the device offers, see [Provisioning](doc/architecture/provisioning.md#algorithm-selection).
 The keys of a network are stored with `shared_preferences`.
 The package adds no encryption of its own, it relies on the app sandbox and the storage encryption of the platform.
 [Security](doc/architecture/security.md) describes the key handling, what is not implemented and the known limitations.

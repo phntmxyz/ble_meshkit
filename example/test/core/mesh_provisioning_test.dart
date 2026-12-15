@@ -124,6 +124,53 @@ void main() {
       },
     );
 
+    test('starts with the method the selector chose for the reported capabilities', () async {
+      _setUp();
+      final controller = await _controller();
+      // Static OOB information available.
+      final device = _device(elements: 1, capabilities: [0, 1, 0, 0x01, 0, 0, 0, 0, 0, 0]);
+      ProvisioningCapabilities? offered;
+      device.dataIn.beforeWrite = (bytes) async {
+        if (device.dataIn.writes.length > 1) {
+          // Start: FIPS P-256, no OOB public key, static OOB, no action, no size.
+          expect(bytes, [0x03, 0x02, 0x00, 0x00, 0x01, 0x00, 0x00]);
+          throw StateError('stop after the Start PDU');
+        }
+      };
+
+      await controller.provision(
+        _advertisement(device),
+        selectMethod: (caps) {
+          offered = caps;
+          return ProvisioningMethod(authentication: StaticOobAuthentication(List.filled(16, 0x5a)));
+        },
+      );
+
+      expect(offered!.staticOOBInformationAvailable, isTrue);
+      expect(controller.lastError, contains('stop after the Start PDU'));
+      expect(
+        controller.traffic.entries.map((entry) => entry.message),
+        contains('Method for Standard provisioning fixture: static OOB of 16 bytes'),
+      );
+      expect(controller.nodes, isEmpty);
+    });
+
+    test('stops before the Start PDU when the selected method is not offered by the device', () async {
+      _setUp();
+      final controller = await _controller();
+      final device = _device(elements: 1);
+
+      await controller.provision(
+        _advertisement(device),
+        selectMethod: (_) => ProvisioningMethod(authentication: StaticOobAuthentication([1, 2, 3])),
+      );
+
+      expect(controller.lastError, contains('no static OOB information'));
+      expect(device.dataIn.writes, hasLength(1));
+      expect(controller.snapshot!.nextUnicastAddress, 2);
+      expect(controller.nodes, isEmpty);
+    });
+
     test('rejects an already registered device before connecting even when another address is requested', () async {
       _setUp();
       final controller = await _controller();
@@ -165,8 +212,11 @@ Future<MeshController> _controller() async {
   return controller;
 }
 
+/// A device that answers the Invite with [elements] and, after the element count, the remaining 10 capability bytes
+/// [capabilities]: by default FIPS P-256 only and no OOB.
 FakeProvisioningDevice _device({
   required int elements,
+  List<int> capabilities = const [0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
   bool changeHandlesOnDiscovery = false,
   StreamController<BmCharacteristicData>? nativeNotifications,
 }) {
@@ -178,7 +228,7 @@ FakeProvisioningDevice _device({
   device.dataIn.afterWrite = () {
     if (device.dataIn.writes.length == 1) {
       // Literal peripheral response; the production manager parses capabilities.
-      device.emitDataOut([0x03, 0x01, elements, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+      device.emitDataOut([0x03, 0x01, elements, ...capabilities]);
     }
   };
   return device;

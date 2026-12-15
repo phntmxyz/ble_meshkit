@@ -5,7 +5,7 @@ This document describes the cryptography `ble_meshkit` implements, how keys are 
 ## Related documents
 
 - [Package overview](./overview.md) places the security functions in the layer stack.
-- [Provisioning](./provisioning.md) uses ECDH, `s1`, `k1`, AES-CMAC and AES-CCM to derive the device key and protect the Provisioning Data.
+- [Provisioning](./provisioning.md) uses ECDH, `s1`, `k1`, AES-CMAC and AES-CCM to derive the device key and protect the Provisioning Data, and `s2`, `k5` and HMAC-SHA-256 for the confirmations of `BTM_ECDH_P256_HMAC_SHA256_AES_CCM`.
 - [Transport](./transport.md) describes the upper transport, lower transport and network layers that call the functions documented here.
 - [Segmentation](./segmentation.md) describes `SeqZero`, `SeqAuth` and the segment sequence numbers that feed the nonces.
 - [IV Update and sequence ownership](./iv_update.md) describes IV Index handling, sequence allocation and replay claims; this document does not repeat it.
@@ -97,10 +97,13 @@ All functions are static members of `CryptoFunctions`; byte lists are `List<int>
 |---|---|---|
 | `aesCmac` | `List<int> aesCmac(List<int> key, List<int> data)` | AES-CMAC with a 128-bit key, 16-byte result. |
 | `aesEcb` | `List<int> aesEcb(List<int> key, List<int> data)` | Single-block AES-ECB encryption (`e` in the spec), used for the privacy value; `data` must be one 16-byte block. |
+| `hmacSha256` | `List<int> hmacSha256(List<int> key, List<int> data)` | HMAC-SHA-256 (section 3.9.2.4), 32-byte result. |
 | `aesCcmEncrypt` | `List<int> aesCcmEncrypt(List<int> key, List<int> nonce, List<int> data, {int micSize = 8})` | AES-CCM with an empty additional-data field; returns ciphertext followed by the MIC. Requires a 16-byte key and a 13-byte nonce. |
 | `aesCcmDecrypt` | `List<int> aesCcmDecrypt(List<int> key, List<int> nonce, List<int> encryptedData, {int micSize = 8})` | Inverse; throws if the MIC does not verify. |
 | `s1` | `List<int> s1(List<int> data)` | `AES-CMAC` with an all-zero key (section 3.9.2.5). |
 | `k1` | `List<int> k1(List<int> n, List<int> salt, List<int> p)` | `T = AES-CMAC(salt, n)`, result `AES-CMAC(T, p)` (section 3.9.2.7). |
+| `s2` | `List<int> s2(List<int> data)` | HMAC-SHA-256 with a 32-byte all-zero key (section 3.9.2.6). |
+| `k5` | `List<int> k5(List<int> n, List<int> salt, List<int> p)` | `T = HMAC-SHA-256(salt, n)`, result `HMAC-SHA-256(T, p)`, 32 bytes (section 3.9.2.11). |
 | `k2` | `List<int> k2(List<int> n, List<int> p)` | Returns 33 bytes, the low 263 bits of `T1 \|\| T2 \|\| T3` with `salt = s1("smk2")` (section 3.9.2.8). |
 | `k3` | `List<int> k3(List<int> n)` | 8 bytes, `AES-CMAC(T, "id64" \|\| 0x01)` with `salt = s1("smk3")` (section 3.9.2.9). |
 | `k4` | `int k4(List<int> n)` | 6-bit value, `AES-CMAC(T, "id6" \|\| 0x01) & 0x3F` with `salt = s1("smk4")` (section 3.9.2.10). |
@@ -282,7 +285,7 @@ Verified against the current source:
 - **Mesh Private beacons and the private proxy functions**, including the PrivateBeaconKey.
 - **Node Identity and Network ID matching for proxy advertisements**, including the IdentityKey (`UnprovisionedMeshNode` has an unused `identityKey` field).
 - **Friendship and directed security material in the transport.** The derivation helpers exist but nothing calls them.
-- **HMAC-SHA-256, `s2`, `k5` and the Proxy solicitation nonce.**
+- **The Proxy solicitation nonce.**
 - **64-bit TransMIC on transmit.**
 - **Virtual addresses end to end.** `encryptAccessMessageWithVirtualAddress` and `decryptAccessMessageWithVirtualAddress` exist, but the receive path never calls the latter, and the transmit helper has the defect described below.
 

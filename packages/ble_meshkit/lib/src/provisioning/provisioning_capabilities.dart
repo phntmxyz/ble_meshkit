@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'package:ble_meshkit/src/crypto/ecdh_helper.dart';
+
 /// Provisioning Capabilities PDU format:
 /// | Byte(s) | Description                | Details |
 /// |---------|----------------------------|---------|
@@ -23,9 +25,10 @@ class ProvisioningCapabilities {
         ((capabilities[1] & 0xff) << 8) | (capabilities[2] & 0xff),
       ),
       rawPublicKeyType = capabilities[3],
-      publicKeyInformationAvailable = capabilities[3] == publicKeyInformationAvailableConst,
+      publicKeyInformationAvailable = capabilities[3] & publicKeyInformationAvailableConst != 0,
       rawStaticOOBType = capabilities[4],
-      staticOOBInformationAvailable = capabilities[4] == staticOobInfoAvailableConst,
+      staticOOBInformationAvailable = capabilities[4] & staticOobInfoAvailableConst != 0,
+      isOobAuthenticationRequired = capabilities[4] & oobAuthenticationRequiredConst != 0,
       outputOOBSize = capabilities[5],
       rawOutputOOBAction = ((capabilities[6] & 0xff) << 8) | (capabilities[7] & 0xff),
       supportedOutputOOBActions = capabilities[5] == 0
@@ -37,7 +40,8 @@ class ProvisioningCapabilities {
           ? []
           : InputOOBAction.parseInputActionsFromBitMask(((capabilities[9] & 0xff) << 8) | (capabilities[10] & 0xff)),
       availableOOBTypes = _generateAvailableOOBTypes(
-        capabilities[4] == staticOobInfoAvailableConst,
+        capabilities[4] & staticOobInfoAvailableConst != 0,
+        capabilities[4] & oobAuthenticationRequiredConst != 0,
         capabilities[8] == 0
             ? []
             : InputOOBAction.parseInputActionsFromBitMask(((capabilities[9] & 0xff) << 8) | (capabilities[10] & 0xff)),
@@ -50,11 +54,14 @@ class ProvisioningCapabilities {
     }
   }
 
-  /// Value of the Public Key Type byte that tells the device offers its public key out of band.
+  /// Bit of the Public Key Type byte that tells the device offers its public key out of band.
   static const int publicKeyInformationAvailableConst = 0x01;
 
-  /// Value of the Static OOB Type byte that tells the device has static OOB information.
+  /// Bit of the Static OOB Type byte that tells the device has static OOB information.
   static const int staticOobInfoAvailableConst = 0x01;
+
+  /// Bit of the Static OOB Type byte that tells the device only accepts OOB authenticated provisioning (Mesh 1.1).
+  static const int oobAuthenticationRequiredConst = 0x02;
 
   /// Number of elements of the device, at least 1. The device consumes this many consecutive unicast addresses.
   final int numberOfElements;
@@ -68,14 +75,23 @@ class ProvisioningCapabilities {
   /// Public Key Type field as received, bit 0 tells that the device offers its public key out of band.
   final int rawPublicKeyType;
 
-  /// Whether [rawPublicKeyType] equals [publicKeyInformationAvailableConst].
+  /// Whether the [publicKeyInformationAvailableConst] bit of [rawPublicKeyType] is set.
   final bool publicKeyInformationAvailable;
 
-  /// Static OOB Type field as received, bit 0 tells that static OOB information is available.
+  /// Static OOB Type field as received.
+  ///
+  /// Bit 0 tells that static OOB information is available, bit 1 that the device only accepts OOB authenticated
+  /// provisioning.
   final int rawStaticOOBType;
 
-  /// Whether [rawStaticOOBType] equals [staticOobInfoAvailableConst].
+  /// Whether the [staticOobInfoAvailableConst] bit of [rawStaticOOBType] is set.
   final bool staticOOBInformationAvailable;
+
+  /// Whether the device only accepts OOB authenticated provisioning, the [oobAuthenticationRequiredConst] bit of
+  /// [rawStaticOOBType].
+  ///
+  /// Such a device rejects [AuthenticationOOBMethod.noOob].
+  final bool isOobAuthenticationRequired;
 
   /// Maximum size of the Output OOB value the device can display, 0 when it does not support Output OOB.
   final int outputOOBSize;
@@ -97,18 +113,20 @@ class ProvisioningCapabilities {
 
   /// Authentication methods the device supports.
   ///
-  /// Always starts with [AuthenticationOOBMethod.noOob]. Static, output and input OOB follow when the device offers them.
+  /// Starts with [AuthenticationOOBMethod.noOob] unless [isOobAuthenticationRequired]. Static, output and input OOB
+  /// follow when the device offers them.
   final List<AuthenticationOOBMethod> availableOOBTypes;
 
   /// Whether the device offers its public key out of band, which is bit 0 of [rawPublicKeyType].
-  bool get isPublicKeyOobSupported => rawPublicKeyType == 1;
+  bool get isPublicKeyOobSupported => publicKeyInformationAvailable;
 
   static List<AuthenticationOOBMethod> _generateAvailableOOBTypes(
     bool isStaticOOBAvailable,
+    bool isOobAuthenticationRequired,
     List<InputOOBAction> inputActions,
     List<OutputOOBAction> outputActions,
   ) {
-    final types = <AuthenticationOOBMethod>[AuthenticationOOBMethod.noOob];
+    final types = <AuthenticationOOBMethod>[if (!isOobAuthenticationRequired) AuthenticationOOBMethod.noOob];
 
     if (isStaticOOBAvailable) {
       types.add(AuthenticationOOBMethod.staticOob);
@@ -132,6 +150,7 @@ class ProvisioningCapabilities {
         '\n\tsupportedAlgorithmTypes: $supportedAlgorithmTypes\n\t'
         '\n\tpublicKeyInformationAvailable: $publicKeyInformationAvailable,\n\t'
         '\n\tstaticOOBInformationAvailable: $staticOOBInformationAvailable,\n\t'
+        '\n\tisOobAuthenticationRequired: $isOobAuthenticationRequired,\n\t'
         '\n\toutputOOBSize: $outputOOBSize,\n\t'
         '\n\tsupportedOutputOOBActions: $supportedOutputOOBActions,\n\t'
         '\n\tinputOOBSize: $inputOOBSize,\n\t'
@@ -140,13 +159,49 @@ class ProvisioningCapabilities {
   }
 }
 
-/// Provisioning algorithm that a device lists in its Provisioning Capabilities.
+/// Provisioning algorithm that a device lists in its Provisioning Capabilities (MshPRT v1.1, tables 5.21 and 5.29).
+///
+/// The values are ordered from the weakest to the strongest algorithm.
 enum AlgorithmType {
-  /// FIPS P-256 Elliptic Curve, the algorithm that the Provisioning Start PDU selects with value 0x00.
-  fipsP256EllipticCurve(name: 'FIPS P-256 Elliptic Curve', bitMask: 0x0001, value: 0x00);
+  /// BTM_ECDH_P256_CMAC_AES128_AES_CCM, with 128-bit AuthValue, randoms and confirmations.
+  btmEcdhP256CmacAes128AesCcm(
+    name: 'BTM_ECDH_P256_CMAC_AES128_AES_CCM',
+    bitMask: 0x0001,
+    value: ECDHHelper.cmacAes128AlgorithmValue,
+    authValueLength: 16,
+  ),
 
-  /// Creates an algorithm with its readable [name], its [bitMask] in the capabilities and its [value] in the Start PDU.
-  const AlgorithmType({required this.name, required this.bitMask, required this.value});
+  /// BTM_ECDH_P256_HMAC_SHA256_AES_CCM (Mesh 1.1), with 256-bit AuthValue, randoms and confirmations.
+  ///
+  /// Every Mesh 1.1 device offers it, and a provisioner must not use [btmEcdhP256CmacAes128AesCcm] when the device
+  /// offers this one (section 5.4.2.3).
+  btmEcdhP256HmacSha256AesCcm(
+    name: 'BTM_ECDH_P256_HMAC_SHA256_AES_CCM',
+    bitMask: 0x0002,
+    value: ECDHHelper.hmacSha256AlgorithmValue,
+    authValueLength: 32,
+  );
+
+  /// Creates an algorithm with its readable [name], its [bitMask] in the capabilities, its [value] in the Start PDU and
+  /// the [authValueLength] of its AuthValue.
+  const AlgorithmType({required this.name, required this.bitMask, required this.value, required this.authValueLength});
+
+  /// Former name of [btmEcdhP256CmacAes128AesCcm].
+  @Deprecated('Use btmEcdhP256CmacAes128AesCcm')
+  static const AlgorithmType fipsP256EllipticCurve = btmEcdhP256CmacAes128AesCcm;
+
+  /// Returns the strongest of the [offered] algorithms, which a provisioner should select (section 5.4.2.3).
+  ///
+  /// `null` when [offered] is empty.
+  static AlgorithmType? strongestOf(Iterable<AlgorithmType> offered) {
+    AlgorithmType? strongest;
+    for (final algorithm in offered) {
+      if (strongest == null || algorithm.index > strongest.index) {
+        strongest = algorithm;
+      }
+    }
+    return strongest;
+  }
 
   /// Readable name of the algorithm.
   final String name;
@@ -156,6 +211,9 @@ enum AlgorithmType {
 
   /// Value that selects the algorithm in the Algorithms field of the Provisioning Start PDU.
   final int value;
+
+  /// Length in bytes of the AuthValue, which is also the length of the randoms and the confirmations.
+  final int authValueLength;
 
   /// Returns the algorithms whose [bitMask] is set in [algorithmTypeValue].
   static List<AlgorithmType> getAlgorithmTypeFromBitMask(int algorithmTypeValue) {

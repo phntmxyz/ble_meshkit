@@ -46,21 +46,23 @@ Without this entitlement, an IDE debug launch can remain paused before `main` an
 ## First standard node
 
 1. Open **Discover**, scan, and provision a device advertising **PB-GATT**. Keep **Automatic** for the next unused primary address, or choose **Manual** and enter a decimal or `0x` hexadecimal address.
-2. BLE Mesh Kit disconnects PB-GATT and automatically tries the same device's **Mesh Proxy** service.
+2. Once the device reported its capabilities, the **Provisioning method** dialog offers the authentication methods the device supports, see [OOB authentication](#oob-authentication).
+   The provisioning timeout runs while the dialog is open: 60 seconds, or 120 seconds with Output or Input OOB.
+3. BLE Mesh Kit disconnects PB-GATT and automatically tries the same device's **Mesh Proxy** service.
    The connection becomes ready only after that proxy confirms the empty accept list and then the provisioner address with Filter Status replies.
    If that connection fails, use **Connect proxy** on the saved device to retry without another scan, or connect another proxy belonging to this same network.
-3. **Set up models automatically** is checked by default in the provisioning dialog.
+4. **Set up models automatically** is checked by default in the provisioning dialog.
    Once the proxy is ready, enabled setup starts immediately: read Composition Data Page 0, add AppKey `0`, and bind every advertised application model on every element, including vendor models.
    Device-Key-only foundation models are skipped; Health and Opcodes Aggregator models remain eligible for AppKey binding.
    Provisioning, proxy connection and enabled setup share one busy operation, so another lamp cannot be provisioned between these stages.
    This avoids leaving lamps unconfigured while provisioning another device; some lamps discard their provisioning state if configuration is delayed.
    Uncheck the option to provision and connect the proxy without sending setup commands, then configure manually from **Nodes**.
-4. Progress appears on **Discover** and in **Traffic**; successful completion is confirmed after setup.
+5. Progress appears on **Discover** and in **Traffic**; successful completion is confirmed after setup.
    Failures are shown as incomplete setup and retain the local node record.
    Use **Nodes → Set up models** to retry while the lamp remains provisioned; reconnect a proxy first if needed.
    Individual **Composition data**, **Add AppKey 0**, and **Bind AppKey** commands remain available in the configuration client.
-5. Use **SIG model controls** to send a command supported by that model, and inspect the received status in **Traffic**.
-6. Use **Network** to observe the current/transmit IV, sequence counter, active transactions, and segmented-message receive `SeqAuth` floors before and after app restarts.
+6. Use **SIG model controls** to send a command supported by that model, and inspect the received status in **Traffic**.
+7. Use **Network** to observe the current/transmit IV, sequence counter, active transactions, and segmented-message receive `SeqAuth` floors before and after app restarts.
 
 **Nodes → Command route** applies to setup, node configuration, physical reset, SIG and raw commands:
 - **Automatic** prefers the destination node's ready direct proxy and otherwise uses the active ready proxy. Groups and unknown destinations use the active proxy.
@@ -84,6 +86,27 @@ Vendor models are shown with their Company ID and Model ID.
 When configuring manually, wait for successful configuration statuses between dependent operations.
 Group control additionally requires a matching model subscription on each receiving node.
 The app cannot join an unrelated existing network merely by connecting to its proxy; it needs that network's keys, and no network-import UI is provided.
+
+### OOB authentication
+
+The **Provisioning method** dialog lists only what the Provisioning Capabilities of the device report:
+
+| Method | What the app asks for |
+|--------|-----------------------|
+| No OOB | Nothing; any device in range could take the place of the device. Missing when the device requires OOB authentication. |
+| Static OOB | 1 to 32 bytes as hex, for example from a label on the device. |
+| Output OOB | The output action and the number of digits or characters. During provisioning a second dialog asks for the value the device blinks, beeps, vibrates or shows. |
+| Input OOB | The input action and the number of digits or characters. During provisioning a dialog shows the value to push, twist or enter at the device. |
+| OOB public key | A switch, offered when the device publishes its public key outside the mesh, and the 64-byte key as hex, X then Y. |
+
+**Traffic** logs the selected method without the static OOB value or the public key.
+A wrong value fails the provisioning with a confirmation error and assigns no address.
+
+An FBM test dongle in mesh mode (see [Hardware tests](#hardware-tests)) offers every method through its USB console.
+`fbm oob static <hex>`, `fbm oob output <actions> <size>`, `fbm oob input <actions> <size>` and `fbm oob pubkey on` set what it reports, and each prints the settings line, with the public key to paste into the dialog when public key OOB is on.
+During provisioning the console shows the output value as an `fbm-event oob-output` line, and `fbm oob enter <value>` enters the value the app shows.
+On the nRF52840 Dongle, run `fbm reboot` and reopen the console before provisioning, because it stops sending these lines after it logged while no host read the console.
+The commands are described in `docs/protocol/mesh.md` of the dongle repository.
 
 ### Broadcast
 
@@ -228,6 +251,27 @@ Node Identity/private advertisements do not expose a public Network ID for this 
 The current production Network Layer receives managed-flooding credentials only.
 A different directed NID can therefore be a useful diagnostic candidate, but it does not establish why a peer failed to answer.
 
+## Hardware tests
+
+`integration_test/` provisions a real node: an FBM test dongle of the flutter_blue_max_test_dongle repository in mesh mode.
+`oob_provisioning_test.dart` runs PB-GATT provisioning with No OOB, static OOB, every output and input OOB action and an OOB public key, and checks that a wrong static OOB value fails.
+The test drives the dongle through its USB console (`integration_test/support/fbm_console.dart`): it sets the OOB methods with `fbm oob`, reads output values from the `fbm-event` lines and enters input values with `fbm oob enter`.
+After every test the dongle is factory reset.
+
+`tools/fbm.py list` of the dongle repository shows the console of each dongle.
+Run the test on a Mac with the dongle plugged in:
+
+```bash
+integration_test/run_macos.sh integration_test/oob_provisioning_test.dart --dart-define=FBM_CONSOLE=/dev/cu.usbmodemXXXX
+```
+
+The script builds the test as the app and starts it with `open` instead of `flutter test -d macos`.
+`flutter test` starts the app as a child of the calling process, so macOS checks the Bluetooth permission against that process, a terminal or an agent, and kills the app because that process has no Bluetooth usage description.
+The first run of a new build asks once for the Bluetooth permission.
+The debug entitlements include `com.apple.security.device.serial` for the console.
+
+The dongle firmware needs the `fbm oob` command, which the nRF52840 Dongle and ESP32 firmware of the dongle repository have since `feature/mesh-oob`.
+
 ## Architecture
 
 The app owns one `MeshNetworkManager` and its `MeshStorage` for the active network.
@@ -279,7 +323,7 @@ Library and example app statuses are independent; ✅ does not mean specificatio
 
 | Feature | Library implemented | Example app UI exposed | Missing or limited |
 |---|---|---|---|
-| Standard discovery and PB-GATT provisioning | ✅ Standard service discovery and GATT provisioning | ✅ Scan, auto/manual primary address, validate and retain actual element ranges, persist Device Keys | No OOB only; the library sets the IV Update flag in the Provisioning Data |
+| Standard discovery and PB-GATT provisioning | ✅ Standard service discovery and GATT provisioning | ✅ Scan, auto/manual primary address, validate and retain actual element ranges, persist Device Keys | The app offers every OOB method the device reports: Static, Output and Input OOB and an OOB public key; the library sets the IV Update flag in the Provisioning Data |
 | Mesh Proxy GATT | ✅ Standard proxy PDUs, notifications, Proxy SAR, and transport | ✅ Connect after provisioning, retry saved devices without rescanning, connect multiple proxies, and select the active send link | GATT only in this app |
 | Proxy filter | ✅ Accept/reject lists and address add/remove | ✅ Confirmed replacement and incremental edits; last reported type/count per connection | Replies must come from the edited proxy; Filter Status does not report address membership |
 | Composition Data | ✅ Standard Config request and received composition data | ✅ Read elements, SIG Model IDs, and vendor Model IDs | Vendor binding and subscription controls use standard Config messages; vendor access payloads remain opaque |
@@ -557,7 +601,6 @@ Changes to the production mesh library require agreement before implementation; 
 
 ## Boundaries
 
-- Provisioning currently uses No OOB authentication; other provisioning authentication methods are not exposed.
 - Health model controls are not implemented.
 - A full Key Refresh workflow is not implemented.
 - This example does not claim Bluetooth Mesh conformance or hardware validation; successful local checks do not establish peer interoperability.

@@ -41,7 +41,7 @@ class DiscoveryPage extends StatelessWidget {
         if (controller.provisioningStep != null)
           AppPanel(
             title: 'Provisioning · PB-GATT',
-            subtitle: 'No OOB authentication. Devices requiring OOB are not supported by this example app.',
+            subtitle: 'The authentication is selected once the device reported its capabilities.',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [

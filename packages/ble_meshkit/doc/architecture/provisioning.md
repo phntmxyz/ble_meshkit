@@ -18,15 +18,16 @@ This document describes how `ble_meshkit` acts as a **Provisioner**: the step st
 2. [Components](#components)
 3. [Step state machine](#step-state-machine)
 4. [PDUs and what the Start PDU selects](#pdus-and-what-the-start-pdu-selects)
-5. [Cryptography as implemented](#cryptography-as-implemented)
-6. [Provisioning data](#provisioning-data)
-7. [Timeouts, retries and error handling](#timeouts-retries-and-error-handling)
-8. [Bearers: callback interface and GATT](#bearers-callback-interface-and-gatt)
-9. [From manager to stored node](#from-manager-to-stored-node)
-10. [Sequence diagrams](#sequence-diagrams)
-11. [Not supported](#not-supported)
-12. [Known limitations](#known-limitations)
-13. [Important conventions](#important-conventions)
+5. [Authentication and OOB](#authentication-and-oob)
+6. [Cryptography as implemented](#cryptography-as-implemented)
+7. [Provisioning data](#provisioning-data)
+8. [Timeouts, retries and error handling](#timeouts-retries-and-error-handling)
+9. [Bearers: callback interface and GATT](#bearers-callback-interface-and-gatt)
+10. [From manager to stored node](#from-manager-to-stored-node)
+11. [Sequence diagrams](#sequence-diagrams)
+12. [Not supported](#not-supported)
+13. [Known limitations](#known-limitations)
+14. [Important conventions](#important-conventions)
 
 ## Overview
 
@@ -61,6 +62,10 @@ flowchart LR
 | [`provisioning_manager_gatt.dart`](../../../ble_meshkit_blue_max/lib/src/provisioning_manager_gatt.dart) | `ProvisioningManagerGatt`: a `ProvisioningManagerCustom` over a `ProvisioningGattBearer`. |
 | [`shared.dart`](../../lib/src/provisioning/shared.dart) | `ProvisioningConfig`, `ProvisioningRetryConfig`, `ProvisioningManagerCallback`. |
 | [`provisioning_capabilities.dart`](../../lib/src/provisioning/provisioning_capabilities.dart) | `ProvisioningCapabilities` parser and the algorithm and OOB enums. |
+| [`provisioning_method.dart`](../../lib/src/provisioning/provisioning_method.dart) | `ProvisioningMethod` (authentication plus optional OOB public key) and the `ProvisioningMethodSelector` callback. |
+| [`provisioning_authentication.dart`](../../lib/src/provisioning/provisioning_authentication.dart) | Sealed `ProvisioningAuthentication` with `NoOobAuthentication`, `StaticOobAuthentication`, `OutputOobAuthentication` and `InputOobAuthentication`. |
+| [`auth_value.dart`](../../lib/src/provisioning/auth_value.dart) | `AuthValue`: encoding of numeric and alphanumeric OOB values and generation of Input OOB values. |
+| [`unsupported_provisioning_method_exception.dart`](../../lib/src/provisioning/unsupported_provisioning_method_exception.dart) | `UnsupportedProvisioningMethodException`, thrown before the Start PDU when the device does not support the selected method. |
 | [`provisioning_types.dart`](../../lib/src/provisioning/provisioning_types.dart) | `PduType`, `PduErrorCode` and the GATT service and characteristic UUIDs. |
 | [`sar_helper.dart`](../../lib/src/provisioning/sar_helper.dart) | `SARHelper` and `SarValue`: Proxy PDU segmentation and reassembly for PB-GATT. |
 | [`provisioning_logger.dart`](../../lib/src/provisioning/provisioning_logger.dart) | `ProvisioningStep` enum and `ProvisioningLogger`. |
@@ -101,19 +106,21 @@ Later changes to the caller's lists do not reach a running provisioning.
 
 `ProvisioningCapabilities` parses the 11-byte Capabilities PDU payload (section 5.4.1.2): number of elements, algorithm bitmask, public key type, static OOB type, output and input OOB size and action bitmasks.
 It throws `ArgumentError` for zero elements.
-The parsed object also exposes `availableOOBTypes`, `supportedAlgorithmTypes` and `isPublicKeyOobSupported`; the flow itself only reads `numberOfElements` (see [Known limitations](#known-limitations)).
+The public key type and the static OOB type are read as bit fields: bit 0 of the public key type sets `isPublicKeyOobSupported`, bit 0 of the static OOB type sets `staticOOBInformationAvailable` and bit 1 (Mesh 1.1) sets `isOobAuthenticationRequired`.
+`availableOOBTypes` lists the authentication methods the device offers and leaves out `noOob` when the device requires OOB authentication.
+The flow reads `numberOfElements`, and `ProvisioningMethod.checkSupportedBy` reads the algorithm and OOB fields to validate the selected method; the algorithm is not chosen from them (see [Known limitations](#known-limitations)).
 
 ### ProvisioningStep and the notifiers
 
 `ProvisioningStep` is defined in `provisioning_logger.dart` and exported by the package.
-It has twelve values in protocol order: `sendInvite`, `receiveCapabilities`, `sendStart`, `sendPublicKey`, `receivePublicKey`, `sendInputComplete`, `sendConfirmation`, `receiveDeviceConfirmation`, `sendRandom`, `receiveDeviceRandom`, `sendProvisioningData`, `receiveComplete`.
+It has twelve values in protocol order: `sendInvite`, `receiveCapabilities`, `sendStart`, `sendPublicKey`, `receivePublicKey`, `authenticate`, `sendConfirmation`, `receiveDeviceConfirmation`, `sendRandom`, `receiveDeviceRandom`, `sendProvisioningData`, `receiveComplete`.
 `ProvisioningLogger.getStepNumber` maps each value to its 1-based position for log output.
 `MeshNetworkManager` forwards both notifiers as `provisioningStep` and `provisioningCapabilities` for UI binding and clears its copies in `cleanupProvisioningManager`.
 
 ## Step state machine
 
 `_continueWithStep` runs the macro steps recursively; inside a macro step the helper methods move `currentStepNotifier` through the paired send and receive values.
-Only these macro steps are valid inputs: `sendInvite`, `sendStart`, `sendPublicKey`, `sendInputComplete`, `sendConfirmation`, `sendRandom`, `sendProvisioningData`.
+Only these macro steps are valid inputs: `sendInvite`, `sendStart`, `sendPublicKey`, `authenticate`, `sendConfirmation`, `sendRandom`, `sendProvisioningData`.
 Any other value throws `Exception('Invalid step to continue with: ...')`.
 
 ```mermaid
@@ -122,11 +129,11 @@ stateDiagram-v2
   sendInvite --> receiveCapabilities: Invite sent
   receiveCapabilities --> sendStart: Capabilities received
   receiveCapabilities --> receiveCapabilities: timeout, resend Invite
-  sendStart --> sendPublicKey: Start sent
+  sendStart --> sendPublicKey: method selected and Start sent
   sendPublicKey --> receivePublicKey: Public Key sent
   receivePublicKey --> sendPublicKey: timeout, resend Public Key
-  receivePublicKey --> sendInputComplete: device Public Key received
-  sendInputComplete --> sendConfirmation: skipped for No OOB
+  receivePublicKey --> authenticate: device Public Key received or taken out of band
+  authenticate --> sendConfirmation: AuthValue known
   sendConfirmation --> receiveDeviceConfirmation: Confirmation sent
   receiveDeviceConfirmation --> sendConfirmation: timeout, resend Confirmation
   receiveDeviceConfirmation --> sendRandom: device Confirmation received
@@ -137,6 +144,8 @@ stateDiagram-v2
   receiveComplete --> sendProvisioningData: timeout, resend Data
   receiveComplete --> [*]: Complete received
   receiveCapabilities --> Failed: Failed PDU or retries exhausted
+  sendStart --> Failed: method not supported by the device
+  authenticate --> Failed: invalid Output OOB entry or no Input Complete
   receivePublicKey --> Failed: Failed PDU or retries exhausted
   receiveDeviceConfirmation --> Failed: Failed PDU or retries exhausted
   receiveDeviceRandom --> Failed: Failed PDU, bad confirmation or retries exhausted
@@ -147,9 +156,9 @@ stateDiagram-v2
 | Macro step | Helper | Waits for | Notifier values set |
 |---|---|---|---|
 | `sendInvite` | `_sendInviteAndWaitForCapabilities` | Capabilities | `sendInvite`, `receiveCapabilities` |
-| `sendStart` | `_sendStart` | nothing | `sendStart` |
-| `sendPublicKey` | `_sendOwnPublicKeyAndWaitForDevicePublicKey` | Public Key | `sendPublicKey`, `receivePublicKey` |
-| `sendInputComplete` | `_sendInputComplete` | nothing | `sendInputComplete` |
+| `sendStart` | `_sendStart` | the `ProvisioningMethodSelector` | `sendStart` |
+| `sendPublicKey` | `_sendOwnPublicKeyAndWaitForDevicePublicKey`, or `_sendOwnPublicKeyAndUseOobDevicePublicKey` with an OOB public key | Public Key, nothing with an OOB public key | `sendPublicKey`, `receivePublicKey` |
+| `authenticate` | `_authenticate` | the user for Output OOB, Input Complete for Input OOB | `authenticate` |
 | `sendConfirmation` | `_sendConfirmationAndWaitForDeviceConfirmation` | Confirmation | `sendConfirmation`, `receiveDeviceConfirmation` |
 | `sendRandom` | `_sendRandomAndWaitForDeviceRandom` | Random | `sendRandom`, `receiveDeviceRandom` |
 | `sendProvisioningData` | `_sendProvisioningDataAndWaitForComplete` | Complete | `sendProvisioningData`, `receiveComplete` |
@@ -166,31 +175,118 @@ Segmentation uses `SARHelper.segmentPdu`; incoming segments are reassembled unde
 |---|---|---|---|
 | Invite | `0x00` | to device | One byte, Attention Duration, always `10` seconds. |
 | Capabilities | `0x01` | from device | 11 bytes, parsed by `ProvisioningCapabilities`. |
-| Start | `0x02` | to device | Five bytes `00 00 00 00 00`. |
-| Public Key | `0x03` | both | 64 bytes, X then Y, 32 bytes each. |
-| Input Complete | `0x04` | to device (see note) | Empty. Never sent in the supported flow. |
-| Confirmation | `0x05` | both | 16 bytes, AES-CMAC value. |
-| Random | `0x06` | both | 16 random bytes. |
+| Start | `0x02` | to device | Five bytes, see [Start PDU contents](#start-pdu-contents). |
+| Public Key | `0x03` | both | 64 bytes, X then Y, 32 bytes each. With an OOB public key only the provisioner sends one. |
+| Input Complete | `0x04` | from device | Empty. Sent by the device with Input OOB once the user entered the value. |
+| Confirmation | `0x05` | both | 16 bytes AES-CMAC value, or 32 bytes HMAC-SHA-256 value with `BTM_ECDH_P256_HMAC_SHA256_AES_CCM`. |
+| Random | `0x06` | both | 16 random bytes, or 32 with `BTM_ECDH_P256_HMAC_SHA256_AES_CCM`. |
 | Data | `0x07` | to device | 25 bytes encrypted data plus 8 bytes MIC, 33 bytes. |
 | Complete | `0x08` | from device | Empty. |
 | Failed | `0x09` | from device | One byte `PduErrorCode`. |
 
-The Input Complete PDU is the device's notification that the user entered an Input OOB value; the manager's `_sendInputComplete` would send it from the provisioner side and returns early because the authentication method is always `0x00`.
-Treat it as an unfinished stub.
-
 ### Start PDU contents
 
-`_sendStart` hardcodes all five fields; nothing is chosen from the received capabilities.
+`_sendStart` builds the five fields from the `ProvisioningMethod` that the selector returned for the received capabilities and from the algorithm it selects.
 
 | Field | Value sent | Meaning (Mesh Protocol 1.1, section 5.4.1.3) |
 |---|---|---|
-| Algorithm | `0x00` | `BTM_ECDH_P256_CMAC_AES128_AES_CCM` |
-| Public Key | `0x00` | No OOB public key; both sides exchange public keys over the bearer |
-| Authentication Method | `0x00` | No OOB authentication |
-| Authentication Action | `0x00` | None |
-| Authentication Size | `0x00` | None |
+| Algorithm | `AlgorithmType.value` of the strongest offered algorithm | `0x00` `BTM_ECDH_P256_CMAC_AES128_AES_CCM`, `0x01` `BTM_ECDH_P256_HMAC_SHA256_AES_CCM` |
+| Public Key | `0x00`, or `0x01` when `ProvisioningMethod.devicePublicKey` is set | Public key over the bearer, or out of band |
+| Authentication Method | `ProvisioningAuthentication.method.value` | `0x00` No OOB, `0x01` Static, `0x02` Output, `0x03` Input |
+| Authentication Action | `ProvisioningAuthentication.actionValue` | Bit index of the Output or Input OOB action, `0x00` otherwise |
+| Authentication Size | `ProvisioningAuthentication.size` | Digits or characters of the Output or Input OOB value, `0x00` otherwise |
 
-The same five bytes are stored in `ECDHHelper.startPdu` because they are an input to the confirmation salt.
+The same five bytes are stored in `ECDHHelper.startPdu` because they are an input to the confirmation salt, and its Algorithm field tells `ECDHHelper` which confirmation calculation to use.
+
+### Algorithm selection
+
+`AlgorithmType` lists both algorithms of section 5.4.1.2, ordered from the weakest to the strongest, with their bit in the capabilities, their Start PDU value and their `authValueLength`.
+Section 5.4.2.3 requires a provisioner to support both, to select the strongest offered one and not to use `BTM_ECDH_P256_CMAC_AES128_AES_CCM` when the device offers another; every Mesh 1.1 device sets the HMAC-SHA-256 bit.
+`_sendStart` therefore takes `AlgorithmType.strongestOf(capabilities.supportedAlgorithmTypes)`; the application does not choose the algorithm.
+A device that only accepts OOB authenticated provisioning clears the CMAC bit, so it is provisioned with HMAC-SHA-256 and one of the OOB methods.
+`ProvisioningMethod.checkSupportedBy` rejects a device that offers neither algorithm.
+
+| | `BTM_ECDH_P256_CMAC_AES128_AES_CCM` | `BTM_ECDH_P256_HMAC_SHA256_AES_CCM` |
+|---|---|---|
+| AuthValue, randoms, confirmations | 16 bytes | 32 bytes |
+| ConfirmationSalt | `s1(ConfirmationInputs)`, 16 bytes | `s2(ConfirmationInputs)`, 32 bytes |
+| ConfirmationKey | `k1(ECDHSecret, ConfirmationSalt, "prck")` | `k5(ECDHSecret \|\| AuthValue, ConfirmationSalt, "prck256")` |
+| Confirmation | `AES-CMAC(ConfirmationKey, Random \|\| AuthValue)` | `HMAC-SHA-256(ConfirmationKey, Random)` |
+| Session key, nonce, device key | `k1` with `ProvisioningSalt = s1(ConfirmationSalt \|\| RandomProvisioner \|\| RandomDevice)` | Same formulas, with the longer salt and randoms |
+
+## Authentication and OOB
+
+The **authentication method** decides which **AuthValue** both sides mix into their confirmation (section 5.4.2.4).
+An attacker in the middle of the ECDH exchange cannot compute a matching confirmation without it, so every method except No OOB authenticates the device.
+The application chooses the method through a `ProvisioningMethodSelector`, passed as `selectMethod` to `ProvisioningManager`, `ProvisioningManagerCustom` or `MeshNetworkManager.provisionDevice`.
+The selector runs once the Capabilities PDU is parsed and may be asynchronous, so it can ask the user or look up a static OOB value or an OOB public key, for example from a QR code.
+Without a selector the device is provisioned with No OOB, which was the only behavior before.
+
+```mermaid
+classDiagram
+  class ProvisioningMethod {
+    ProvisioningAuthentication authentication
+    List~int~? devicePublicKey
+    checkSupportedBy(capabilities)
+  }
+  class ProvisioningAuthentication {
+    <<sealed>>
+    method
+    actionValue
+    size
+    checkSupportedBy(capabilities)
+  }
+  ProvisioningMethod --> ProvisioningAuthentication
+  ProvisioningAuthentication <|-- NoOobAuthentication
+  ProvisioningAuthentication <|-- StaticOobAuthentication
+  ProvisioningAuthentication <|-- OutputOobAuthentication
+  ProvisioningAuthentication <|-- InputOobAuthentication
+```
+
+| Method | What the application supplies | AuthValue | When the manager gets it |
+|---|---|---|---|
+| `NoOobAuthentication` | Nothing | 16 zero bytes | In the `authenticate` step |
+| `StaticOobAuthentication` | The static OOB value, 1 to 32 bytes | `AuthValue.binary` of the value | In the `authenticate` step |
+| `OutputOobAuthentication` | `action`, `size` and `readValue`, which returns what the user read from the device | `AuthValue.numeric` or, for `outputAlphaNumeric`, `AuthValue.alphanumeric` of the entry | After the public key exchange, when the device outputs the value |
+| `InputOobAuthentication` | `action`, `size` and `showValue`, which shows the generated value to the user | Encoding of the value from `generateValue` | Before the confirmation, after the device's Input Complete PDU |
+
+### Validation before the Start PDU
+
+`ProvisioningMethod.checkSupportedBy` runs before anything is sent and throws `UnsupportedProvisioningMethodException` when the device does not support the method.
+It rejects a device that offers no supported algorithm, static OOB without static OOB information, an Output or Input OOB action the device does not list, a size outside 1 to the device's maximum size, an OOB public key the device does not offer, and No OOB for a device with `isOobAuthenticationRequired`.
+The size is also capped at `ProvisioningAuthentication.maxOobSize` (8), because sizes from 9 are reserved (section 5.4.1.3, tables 5.33 and 5.35) even if a device reports one.
+Checking before the Start PDU gives the application a precise reason instead of a `Failed` PDU with `Invalid Format` from the device.
+Constructor arguments that are wrong regardless of the device, such as a static OOB value that is empty or longer than `StaticOobAuthentication.maxStaticOobLength` (32 bytes, section 5.4.1.2) or an OOB public key that is not 64 bytes, throw `ArgumentError`.
+
+### AuthValue encoding
+
+`AuthValue` encodes a value to the `authValueLength` of the selected algorithm, 16 or 32 bytes, for the three data types of section 5.4.2.4.1.
+The authentications take the algorithm when they build the AuthValue (`StaticOobAuthentication.authValueFor`, `authValueOf` of Output and Input OOB), because it is only known once the capabilities are parsed.
+
+| Data type | Used by | Encoding | Example from section 5.4.2.4.1 |
+|---|---|---|---|
+| Numeric | No OOB (the value 0), blink, beep, vibrate, push, twist, numbers | Unsigned number of the AuthValue length, big endian | `019655` is `00 .. 00 4C C7` |
+| Binary | Static OOB | The bytes, padded with zeros on the right or cut after the AuthValue length | `12 34 56` is `12 34 56 00 .. 00` |
+| Alphanumeric | Output and Input Alphanumeric | The ASCII codes as binary data | `123ABC` is `31 32 33 41 42 43 00 .. 00` |
+
+The specification transfers the data type of a static OOB value out of band; `StaticOobAuthentication` takes the bytes, so a numeric or alphanumeric static value is passed as `AuthValue.numeric` or the ASCII codes of its characters.
+For Input OOB the provisioner generates the value as section 5.4.2.4.4 describes: a number from 1 to 10^`size` - 1, or `size` digits and uppercase letters (`0-9A-Z`).
+`OutputOobAuthentication.authValueOf` throws a `FormatException` for an empty entry, an entry longer than `size`, a numeric entry that is not a decimal number, or an alphanumeric entry with characters other than digits and uppercase letters (section 5.4.2.4.3); the manager turns it into a `ProvisioningException`.
+`test/provisioning/auth_value_test.dart` checks the encodings against the examples of the specification.
+
+### Input OOB and the Input Complete PDU
+
+With Input OOB the provisioner shows the value through `showValue` and waits for the device's Input Complete PDU before it sends its confirmation, for as long as the [provisioning timer](#provisioning-timer) allows.
+The completer is created before `showValue` is called, so an Input Complete that arrives at once is not lost.
+`showValue` is synchronous on purpose: the manager must keep listening while the value is shown, and the application hides it when `currentStepNotifier` leaves `authenticate`.
+The Output OOB entry is bounded by the provisioning timer as well: when it expires before `readValue` returns, the run fails and the value the user enters later is ignored.
+`readValue` cannot be cancelled, so the application closes its prompt when `startProvisioning` throws.
+
+### OOB public key
+
+With `ProvisioningMethod.devicePublicKey` set, the Start PDU carries `0x01` and the device does not send its public key.
+The provisioner still sends its own public key, then takes the device key from the method and rejects it when it equals its own key.
+The OOB key enters the confirmation inputs as `PublicKeyDevice` like a key received over the bearer.
 
 ## Cryptography as implemented
 
@@ -202,11 +298,11 @@ The formulas follow Mesh Protocol 1.1, sections 5.4.2.4 and 5.4.2.5.
 | Key pair | New P-256 key pair per run, generated in the `sendPublicKey` step | `ECDHHelper.generateKeys` |
 | ECDHSecret | X coordinate of `d * devicePublicKey`, 32 bytes | `ECDHHelper.sharedSecret` |
 | ConfirmationInputs | `InvitePDUValue (1) \|\| CapabilitiesPDUValue (11) \|\| StartPDUValue (5) \|\| PublicKeyProvisioner (64) \|\| PublicKeyDevice (64)` | `_confirmationSalt` |
-| ConfirmationSalt | `s1(ConfirmationInputs)` | `_confirmationSalt` |
-| ConfirmationKey | `k1(ECDHSecret, ConfirmationSalt, "prck")` | `calculateConfirmation` |
-| AuthValue | 16 zero bytes | `ECDHHelper.authValue` |
-| ConfirmationProvisioner | `AES-CMAC(ConfirmationKey, RandomProvisioner \|\| AuthValue)` | `calculateConfirmation(forProvisioner: true)` |
-| ConfirmationDevice (expected) | `AES-CMAC(ConfirmationKey, RandomDevice \|\| AuthValue)` | `calculateConfirmation(forProvisioner: false)` |
+| ConfirmationSalt | `s1(ConfirmationInputs)`, or `s2` with HMAC-SHA-256 | `_confirmationSalt` |
+| ConfirmationKey | `k1(ECDHSecret, ConfirmationSalt, "prck")`, or `k5(ECDHSecret \|\| AuthValue, ConfirmationSalt, "prck256")` with HMAC-SHA-256 | `calculateConfirmation` |
+| AuthValue | Set in the `authenticate` step from the selected method, see [AuthValue encoding](#authvalue-encoding) | `ECDHHelper.authValue` |
+| ConfirmationProvisioner | `AES-CMAC(ConfirmationKey, RandomProvisioner \|\| AuthValue)`, or `HMAC-SHA-256(ConfirmationKey, RandomProvisioner)` | `calculateConfirmation(forProvisioner: true)` |
+| ConfirmationDevice (expected) | `AES-CMAC(ConfirmationKey, RandomDevice \|\| AuthValue)`, or `HMAC-SHA-256(ConfirmationKey, RandomDevice)` | `calculateConfirmation(forProvisioner: false)` |
 | ProvisioningSalt | `s1(ConfirmationSalt \|\| RandomProvisioner \|\| RandomDevice)` | inline in each derivation |
 | SessionKey | `k1(ECDHSecret, ProvisioningSalt, "prsk")` | `calculateSessionKey` |
 | SessionNonce | Last 13 bytes of `k1(ECDHSecret, ProvisioningSalt, "prsn")` | `calculateSessionNonce` |
@@ -218,14 +314,15 @@ Neither the type byte nor any Proxy framing enters the hash input.
 
 ### Order of operations
 
-1. The provisioner generates its key pair and a fresh 16-byte random value, then sends its public key.
-2. After the device public key arrives, the shared secret is computed and stored on the node.
-3. The provisioner sends `ConfirmationProvisioner` before it knows `RandomDevice`; the device confirmation is only stored.
-4. After the Random exchange the provisioner recomputes `ConfirmationDevice` with the received `RandomDevice` and compares it with the stored value using `_constantTimeListEquals`.
-5. A mismatch throws an `Exception` and ends the run; a match triggers `generateDeviceKey`, and the result is stored in `UnprovisionedMeshNode.deviceKey`.
+1. The provisioner generates its key pair and a fresh random value of the algorithm's `authValueLength`, then sends its public key.
+2. After the device public key arrives, or is taken from the OOB public key, the shared secret is computed and stored on the node.
+3. The `authenticate` step sets `ECDHHelper.authValue` for the selected method.
+4. The provisioner sends `ConfirmationProvisioner` before it knows `RandomDevice`; the device confirmation is only stored.
+5. After the Random exchange the provisioner recomputes `ConfirmationDevice` with the received `RandomDevice` and compares it with the stored value using `_constantTimeListEquals`.
+6. A mismatch, for example after a wrong OOB value, throws an `Exception` and ends the run; a match triggers `generateDeviceKey`, and the result is stored in `UnprovisionedMeshNode.deviceKey`.
 
 The random generator is a `FortunaRandom` seeded once per process from `Random.secure()`.
-It produces the ECDH key material indirectly (through the key generator), the 16-byte provisioning random, the network key and the application key.
+It produces the ECDH key material indirectly (through the key generator), the provisioning random, the network key and the application key.
 
 ## Provisioning data
 
@@ -257,26 +354,39 @@ Every wait is a `Completer` that `_handleReceivedProvisioningPdu` completes when
 |---|---|---|
 | Capabilities | 5 s | `maxCapabilitiesAttempts`, 3 |
 | Public Key | 5 s | `maxPublicKeyAttempts`, 3 |
-| Input Complete | none | `maxInputCompleteAttempts`, 3 (unused in practice) |
+| Input Complete | The provisioning timer | 1, the device sends it once |
 | Confirmation | 10 s | `maxConfirmationAttempts`, 3 |
 | Random | 5 s | `maxRandomAttempts`, 3 |
 | Complete | 5 s | `maxProvisioningDataAttempts`, 3 |
 | Each outgoing segment | 5 s | Counted against the step's attempts |
 
 Fixed delays: 500 ms after the Invite is written, and 500 ms before each retry.
-`ProvisioningRetryConfig` has plain mutable `int` fields and is passed as the optional `retryConfig` constructor argument; `provisionDeviceWith` does not expose it, so a caller sets it inside its `createProvisioningManager` closure.
+The provisioning timer below bounds all of these waits together.
+`ProvisioningRetryConfig` has plain mutable fields and is passed as the optional `retryConfig` constructor argument; `provisionDeviceWith` does not expose it, so a caller sets it inside its `createProvisioningManager` closure.
+
+### Provisioning timer
+
+Section 5.4.4 asks the provisioner to start a **provisioning timer** with the first provisioning PDU it sends and to start it again from its initial value whenever it sends or receives one.
+The initial value is `ProvisioningRetryConfig.provisioningTimeout`, 60 s by default, and `oobProvisioningTimeout`, 120 s by default, once the selected method is Output or Input OOB, so the user has time to read or enter the value.
+Both defaults are the minimums of the specification.
+`_restartProvisioningTimer` runs in `_sendProvisioningPdu` and `_handleReceivedProvisioningPdu`.
+When the timer expires, `_abortProvisioning` fails every pending wait with a `ProvisioningException` whose message says that the provisioning timer expired, and the Output OOB entry and the wait between steps fail the same way.
+A retry or a PDU that arrives after the expiry does not start the timer again, and `startProvisioningFlow` stops it when the run ends.
+The provisioner sends no Provisioning Failed PDU, which only a device sends (section 5.4.1.10); `ProvisioningManagerCustom` disconnects the bearer as for every other failure.
+
+The per-step timeouts stay below the timer and still decide the retries; the timer ends a run that keeps waiting or retrying without progress, for example a device that stops answering, or a user who never enters the value.
 
 ### What is retried
 
 - Only `TimeoutException` triggers a retry: the same PDU is sent again with a new completer.
 - A resent Confirmation or Random PDU carries the same value; a resent Public Key PDU reuses the same key pair but draws a new provisioning random.
 - A resent Data PDU carries the identical ciphertext.
-- Any other exception, including an invalid device confirmation, a wrong length (`Confirmation` and `Random` must be 16 bytes) or a failed reservation, is wrapped as `Exception('Failed to ...: $e')` and ends the run immediately.
+- Any other exception, including an invalid device public key, a device confirmation equal to the provisioner's, an invalid device confirmation, a wrong length (`Confirmation` and `Random` must have the `authValueLength` of the algorithm) or a failed reservation, is wrapped as `Exception('Failed to ...: $e')` and ends the run immediately.
 
 ### Failed PDU and aborts
 
 A `Failed` PDU logs the error code name from `PduErrorCode.getErrorCodeName` and calls `_abortProvisioning`.
-`_abortProvisioning` completes every pending completer with a `ProvisioningException`.
+`_abortProvisioning` completes every pending completer with a `ProvisioningException`, also one that no step awaits yet, such as the Capabilities completer during the pause after the Invite; the step receives the error once it awaits the completer.
 The awaiting step rethrows a `ProvisioningException` without retrying, and `_continueWithStep` logs the failed step before rethrowing.
 Exceptions thrown inside `_handleReceivedProvisioningPdu` are caught and logged, so one malformed PDU does not crash the notification stream.
 
@@ -365,11 +475,12 @@ sequenceDiagram
   MNM->>PM: startProvisioning()
   PM->>Dev: Invite (attention 10 s)
   Dev-->>PM: Capabilities (11 bytes)
-  PM->>Dev: Start (alg 0, key 0, auth 0, 0, 0)
+  PM->>App: selectMethod(capabilities), No OOB without a selector
+  PM->>Dev: Start (strongest offered algorithm, key 0, auth 0, 0, 0)
   PM->>Dev: Public Key (64 bytes)
   Dev-->>PM: Public Key (64 bytes)
-  Note over PM: ECDHSecret, ConfirmationSalt, ConfirmationKey
-  PM->>Dev: Confirmation (CMAC of random + zero AuthValue)
+  Note over PM: ECDHSecret, ConfirmationSalt, ConfirmationKey, AuthValue
+  PM->>Dev: Confirmation (CMAC or HMAC-SHA-256 with random and AuthValue)
   Dev-->>PM: Confirmation
   PM->>Dev: Random
   Dev-->>PM: Random
@@ -418,17 +529,39 @@ sequenceDiagram
 If the device instead answers with a `Failed` PDU, `_abortProvisioning` errors the pending completer, the wait rethrows the `ProvisioningException` at once and no retry happens.
 If the failure occurs after the Data PDU was written, `0x0002` and its element range stay excluded and the second attempt must use the next free address.
 
+### Input OOB authentication
+
+```mermaid
+sequenceDiagram
+  participant App as Application
+  participant PM as ProvisioningManager
+  participant Dev as Unprovisioned device
+  participant User
+
+  Dev-->>PM: Capabilities (input size, input actions)
+  PM->>App: selectMethod(capabilities)
+  App-->>PM: InputOobAuthentication(push, size 2, showValue)
+  Note over PM: checkSupportedBy(capabilities)
+  PM->>Dev: Start (alg 0, key 0, auth 3, action 0, size 2)
+  PM->>Dev: Public Key
+  Dev-->>PM: Public Key
+  Note over PM: generateValue, for example 42
+  PM->>App: showValue(push, "42")
+  App->>User: push the button 42 times
+  User->>Dev: pushes 42 times
+  Dev-->>PM: Input Complete
+  PM->>Dev: Confirmation (with the AuthValue of 42)
+  Note over PM,Dev: Random exchange and Data as in the success diagram
+```
+
+With Output OOB the order is the other way round: the device outputs a value after the public key exchange, `readValue` returns what the user read, and the provisioner sends its confirmation without waiting for a PDU.
+
 ## Not supported
 
 Verified against the current source:
 
 - Only the Provisioner role; there is no Provisionee implementation.
 - Only PB-GATT, no PB-ADV and no PB-Remote bearer.
-- Authentication Method is always No OOB.
-  Static OOB, Output OOB and Input OOB are parsed from the Capabilities PDU but never selected, and `AuthValue` is the constant zero vector (the `TODO` in `ECDHHelper.authValue`).
-- Public Key is always `0x00`; an OOB public key is never used, and `isPublicKeyOobSupported` is not consulted.
-- Only the algorithm `BTM_ECDH_P256_CMAC_AES128_AES_CCM`.
-  `BTM_ECDH_P256_HMAC_SHA256_AES_CCM` (algorithm `0x01`) is absent; `AlgorithmType` has a single value and there is no HMAC-SHA-256, `s2` or `k5` implementation.
 - No Provisioning Records, certificate-based provisioning or pre-fetched OOB data.
 - Provisioning data always uses NetKey Index `0` and never sets the Key Refresh flag.
 - No Unprovisioned Device beacon handling; discovery is the caller's responsibility.
@@ -438,21 +571,15 @@ See the provisioning section of the [feature checklist](../feature_checklist.md)
 
 ## Known limitations
 
-- The algorithm is not chosen from the Capabilities PDU.
-  Mesh Protocol 1.1, section 5.4.2.3 requires a provisioner to select the strongest offered algorithm and not to use the CMAC algorithm if another is offered; a 1.1 device that advertises only HMAC-SHA-256 would fail.
-- No overall provisioning timer.
-  Section 5.4.4 asks for a provisioning timer of at least 60 s; the implementation only has the per-step timeouts above.
 - On failure the provisioner is expected to disconnect the bearer (section 5.4.4).
   `ProvisioningManagerCustom` does through `callback.disconnect()`, but `ProvisioningGattBearer` leaves the GATT link open and the caller must disconnect it.
 - The capabilities payload is parsed by direct indexing; a payload shorter than 11 bytes surfaces as a `RangeError` wrapped in the generic failure exception.
-- Section 5.4.2.3 requires the provisioner to fail on an invalid public key or on one equal to its own.
-  The package does neither check (on the curve, different from its own key); whether the underlying crypto library rejects an off-curve point was not verified.
 - A `Failed` PDU that arrives while no completer is pending (between steps) is lost and the next wait ends in a timeout.
 - `handleReceivedData` throws for a non-provisioning Proxy PDU type, and the exception propagates into the bearer's receive listener instead of the flow.
 - `ProvisioningManagerCallback.receiveData` calls `asBroadcastStream()` on a single-subscription controller each time it is read.
   After a first `startProvisioning` cancels its subscription, reading the getter again throws `StateError: Stream has already been listened to`, so a callback object is effectively single-use and each attempt needs a new one.
 - `SARHelper.segmentPdu` sizes the last segment as `total % maxSegmentPayloadSize` plus the header byte; when the PDU length is an exact multiple of the segment payload that buffer only holds the header and `setAll` raises a `RangeError`.
-  None of the provisioning PDU sizes including the type byte (2, 6, 17, 34 and 65 bytes) hit this with a payload MTU of at least 20, so it is latent.
+  None of the provisioning PDU sizes including the type byte (2, 6, 17, 33, 34 and 65 bytes) hit this with a payload MTU of at least 20, so it is latent.
 - `MeshNetworkManager.provisionDeviceWith` keeps a stale manager in its field after a run until `cleanupProvisioningManager` is called; if `createProvisioningManager` throws, the listeners of that earlier manager are removed.
 - `ECDHHelper.instance()` is a process-wide singleton shared by all managers, so two provisioning runs must not overlap.
 - Key material appears in trace-level logs: the network key, the key index and the encrypted data in `_sendProvisioningData`, and the derived device key in `provisionDeviceWith`.
@@ -466,5 +593,10 @@ See the provisioning section of the [feature checklist](../feature_checklist.md)
 - Keep `getIvState` and the stored IV Index coherent: both the IV Index and the update flag in the Provisioning Data come from one snapshot, and retries reuse it.
 - Do not add external cancel or reset APIs to recover from a failed run; the `finally` blocks and the abort of pending completers are the cleanup path, and a retry creates a new manager.
 - The confirmation comparison must stay constant-time (`_constantTimeListEquals`).
+- Every run sets `ECDHHelper.authValue` in the `authenticate` step, because the singleton would otherwise carry the AuthValue of an earlier run into the next.
+- `ECDHHelper` reads the algorithm from the Algorithm field of `startPdu` instead of keeping its own copy, so a run cannot calculate with the algorithm of an earlier run; the AuthValue must have that algorithm's `authValueLength`, or `calculateConfirmation` throws.
+- Validate an OOB method against the capabilities before the Start PDU (`checkSupportedBy`); the Start PDU is part of the confirmation inputs, so it cannot be corrected later in a run.
+- Check every device public key with `ECDHHelper.isValidPublicKey` and against the provisioner key before the ECDH calculation, whether it came over the bearer or out of band (section 5.4.2.3); a point off the curve lets a peer learn bits of the private key.
+- Reject a device confirmation equal to the provisioner's (section 5.4.2.4.2); a device that reflects the confirmation would otherwise pass without knowing the AuthValue.
 - Provisioning PDUs are logged at trace level; treat trace logs as sensitive.
 - The device key and the node are stored only after `startProvisioning` returns without error.

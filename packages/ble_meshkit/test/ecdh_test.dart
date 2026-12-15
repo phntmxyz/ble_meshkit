@@ -244,4 +244,56 @@ void main() {
       expect(material.privacyKey, expectedPrivacyKey);
     });
   });
+
+  /// Helper with the provisioner keys, PDUs, AuthValue and randoms of MshPRT v1.1, section 8.17.2.
+  ECDHHelper hmacSample() {
+    return ECDHHelper.newInstance()
+      ..generateKeysFromBytes(publicKeyProvisioner, privateKeyProvisioner)
+      ..devicePublicKey = publicKeyDevice
+      ..invitePdu = HexUtils.fromHex('00')
+      ..capabilitiesPdu = HexUtils.fromHex('0100030001000000000000')
+      // BTM_ECDH_P256_HMAC_SHA256_AES_CCM with static OOB.
+      ..startPdu = HexUtils.fromHex('0100010000')
+      ..authValue = HexUtils.fromHex('906d73a3c7a7cb3ff730dca68a46b9c18d673f50e078202311473ebbe253669f')
+      ..provisionerRandom = HexUtils.fromHex('36f968b94a13000e64b223576390db6bcc6d62f02617c369ee3f5b3e89df7e1f')
+      ..deviceRandom = HexUtils.fromHex('5b9b1fc6a64b2de8bece53187ee989c6566db1fc7dc8580a73dafdd6211d56a5');
+  }
+
+  group('BTM_ECDH_P256_HMAC_SHA256_AES_CCM with the sample data of MshPRT v1.1, section 8.17.2', () {
+    test('confirmations', () {
+      final ecdhHelper = hmacSample();
+      expect(
+        ecdhHelper.calculateConfirmation(forProvisioner: true),
+        HexUtils.fromHex('c99b54617ae646f5f32cf7e1ea6fcc49fd69066078eba9580fa6c7031833e6c8'),
+      );
+      expect(
+        ecdhHelper.calculateConfirmation(forProvisioner: false),
+        HexUtils.fromHex('56e3722d291373d38c995d6f942c02928c96abb015c233557d7974b6e2df662b'),
+      );
+    });
+
+    test('session key, session nonce and device key', () {
+      final ecdhHelper = hmacSample();
+      expect(ecdhHelper.calculateSessionKey(), HexUtils.fromHex('df4a494da3d45405e402f1d6a6cea338'));
+      expect(ecdhHelper.calculateSessionNonce(), HexUtils.fromHex('11b987db2ae41fbb9e96b80446'));
+      expect(ecdhHelper.generateDeviceKey(), HexUtils.fromHex('2770852a737cf05d8813768f22af3a2d'));
+    });
+
+    test('encrypted provisioning data', () {
+      final ecdhHelper = hmacSample();
+      final data = HexUtils.fromHex('efb2255e6422d330088e09bb015ed707056700010203040b0c');
+
+      expect(
+        ecdhHelper.encryptData(data),
+        HexUtils.fromHex('f9df98cbb736be1f600659ac4c37821a82db31e410a03de7693a2a0428fbdaf321'),
+      );
+    });
+
+    test('an AuthValue of the CMAC length is rejected', () {
+      final ecdhHelper = hmacSample();
+      ecdhHelper.authValue = List<int>.filled(16, 0);
+
+      expect(() => ecdhHelper.calculateConfirmation(forProvisioner: true), throwsA(isA<String>()));
+    });
+  });
 }

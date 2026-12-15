@@ -18,8 +18,11 @@ enum ProvisioningStep {
   /// Provisioner waits for the Provisioning Public Key PDU of the device.
   receivePublicKey('Receive Public Key'),
 
-  /// Provisioner sends the Provisioning Input Complete PDU.
-  sendInputComplete('Send Input Complete'),
+  /// Provisioner gets the AuthValue of the selected authentication.
+  ///
+  /// It asks the user for an Output OOB value, or shows an Input OOB value and waits for the device's Provisioning
+  /// Input Complete PDU.
+  authenticate('Authenticate'),
 
   /// Provisioner sends its Provisioning Confirmation PDU.
   sendConfirmation('Send Confirmation'),
@@ -60,7 +63,7 @@ class ProvisioningLogger {
     ProvisioningStep.sendStart,
     ProvisioningStep.sendPublicKey,
     ProvisioningStep.receivePublicKey,
-    ProvisioningStep.sendInputComplete,
+    ProvisioningStep.authenticate,
     ProvisioningStep.sendConfirmation,
     ProvisioningStep.receiveDeviceConfirmation,
     ProvisioningStep.sendRandom,

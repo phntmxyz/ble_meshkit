@@ -248,12 +248,19 @@ class MeshController extends ChangeNotifier {
   Future<void> startScan() async => await _run('Scan standard mesh services', bearer.startScan);
   Future<void> stopScan() async => await _run('Stop scan', bearer.stopScan);
 
-  /// Provisions with No OOB, connects Proxy GATT and configures models by default.
+  /// Provisions, connects Proxy GATT and configures models by default.
   ///
+  /// [selectMethod] chooses the OOB authentication once the device reported its capabilities, without it the device
+  /// is provisioned with No OOB.
   /// Set [setupAutomatically] to false for manual configuration experiments.
   /// Keeps the operation busy through enabled setup to prevent interleaved provisioning.
   /// Returns the persisted primary address even if the proxy handoff or setup fails.
-  Future<int?> provision(DiscoveredMeshDevice discovered, {int? unicastAddress, bool setupAutomatically = true}) async {
+  Future<int?> provision(
+    DiscoveredMeshDevice discovered, {
+    int? unicastAddress,
+    bool setupAutomatically = true,
+    ProvisioningMethodSelector? selectMethod,
+  }) async {
     int? provisionedAddress;
     await _run('Provision ${discovered.name}', () async {
       if (!initialized) {
@@ -283,7 +290,7 @@ class MeshController extends ChangeNotifier {
       _logNetworkIdentity('PB-GATT ${discovered.name}', key);
       network.cleanupProvisioningManager();
       provisioningAddress = address;
-      traffic.add('PROVISION', 'PB-GATT ${discovered.name} → ${_hex(address)}; No OOB');
+      traffic.add('PROVISION', 'PB-GATT ${discovered.name} → ${_hex(address)}');
       final discoveryEvents = _traceGattDiscoveries(discovered.device, 'PB-GATT');
       final dataAudit = ProvisioningDataAudit(
         expectedNetworkKey: key,
@@ -310,6 +317,11 @@ class MeshController extends ChangeNotifier {
             ivIndex: state.ivIndex!,
             mtu: discovered.device.mtuNow,
           ),
+          selectMethod: (caps) async {
+            final method = await selectMethod?.call(caps) ?? ProvisioningMethod();
+            traffic.add('PROVISION', 'Method for ${discovered.name}: ${_describeMethod(method)}');
+            return method;
+          },
         );
         provisionedAddress = address;
         selectedNodeAddress = address;
@@ -1728,4 +1740,15 @@ class MeshController extends ChangeNotifier {
   static int _ivNumber(List<int>? bytes) => (bytes ?? []).fold(0, (value, byte) => (value << 8) | byte);
   static String _hex(int value, [int width = 4]) => '0x${value.toRadixString(16).padLeft(width, '0')}';
   static String _bytes(List<int> bytes) => bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join(' ');
+}
+
+/// The provisioning method for the traffic log, without the static OOB value or the public key.
+String _describeMethod(ProvisioningMethod method) {
+  final authentication = switch (method.authentication) {
+    StaticOobAuthentication(:final staticOob) => 'static OOB of ${staticOob.length} bytes',
+    OutputOobAuthentication(:final action, :final size) => 'output OOB ${action.name}, size $size',
+    InputOobAuthentication(:final action, :final size) => 'input OOB ${action.name}, size $size',
+    _ => 'No OOB',
+  };
+  return method.usesPublicKeyOob ? '$authentication, OOB public key' : authentication;
 }

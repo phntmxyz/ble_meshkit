@@ -52,6 +52,27 @@ void main() {
       expect(manager.capabilitiesNotifier.value, isNotNull);
     });
 
+    test('asks the method selector once the capabilities arrived', () async {
+      final device = _ProvisioningDevice();
+      ProvisioningCapabilities? offered;
+      final manager = _createManager(
+        device,
+        selectMethod: (caps) {
+          offered = caps;
+          throw StateError('Stop after the selection');
+        },
+      );
+      device.onWrite = (value) async {
+        if (value.last == _invitePayload) {
+          Timer(const Duration(milliseconds: 20), () => device.dataOut.simulateValueReceived(_capabilitiesPdu));
+        }
+      };
+
+      await expectLater(manager.startProvisioning(), throwsException);
+
+      expect(offered?.numberOfElements, 1);
+    });
+
     test('fails without sending when the device is still disconnected after the reconnect', () async {
       final device = _ProvisioningDevice()
         ..linkState = BluetoothConnectionState.disconnected
@@ -69,9 +90,10 @@ void main() {
   });
 }
 
-ProvisioningManagerGatt _createManager(_ProvisioningDevice device) {
+ProvisioningManagerGatt _createManager(_ProvisioningDevice device, {ProvisioningMethodSelector? selectMethod}) {
   return ProvisioningManagerGatt(
     device,
+    selectMethod: selectMethod,
     config: ProvisioningConfig(
       networkKey: List.filled(16, 0x11),
       unicastAddress: const [0x00, 0x02],

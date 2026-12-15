@@ -15,11 +15,14 @@ class ProvisioningManagerCustom extends ProvisioningManager {
   /// - [config]: network configuration used when sending provisioning data
   ///   (network key, IV index, unicast address).
   /// - [retryConfig]: optional retry configuration for timeouts.
+  /// - [selectMethod]: chooses the authentication once the capabilities are
+  ///   known, No OOB without it.
   /// - [callback]: transport interface of the bearer.
   ProvisioningManagerCustom({
     required super.deviceUuid,
     required super.config,
     super.retryConfig,
+    super.selectMethod,
     required this.callback,
   });
 

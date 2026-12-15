@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:ble_meshkit/src/logger.dart';
 import 'package:ble_meshkit/src/utils/extensions.dart';
 import 'package:flutter/foundation.dart';
+import 'package:pointycastle/ecc/ecc_fp.dart' as fp;
 import 'package:pointycastle/export.dart';
 
 /// Helper class for ECDH operations used in BLE Mesh provisioning
@@ -23,6 +24,14 @@ class ECDHHelper {
   }
 
   ECDHHelper._();
+
+  /// Value of the Algorithm field of the Provisioning Start PDU for BTM_ECDH_P256_CMAC_AES128_AES_CCM (MshPRT v1.1,
+  /// table 5.29).
+  static const int cmacAes128AlgorithmValue = 0x00;
+
+  /// Value of the Algorithm field of the Provisioning Start PDU for BTM_ECDH_P256_HMAC_SHA256_AES_CCM (MshPRT v1.1,
+  /// table 5.29).
+  static const int hmacSha256AlgorithmValue = 0x01;
 
   static final _secureRandom = FortunaRandom()
     ..seed(KeyParameter(Uint8List.fromList(List.generate(32, (_) => Random.secure().nextInt(256)))));
@@ -48,6 +57,7 @@ class ECDHHelper {
 
   /// Parameters of the Provisioning Start PDU, which are part of the confirmation inputs.
   ///
+  /// Its first byte, the Algorithm field, selects how the confirmations are calculated.
   /// `null` until the Start PDU is built.
   List<int>? startPdu;
 
@@ -56,15 +66,23 @@ class ECDHHelper {
   /// `null` until the device sent its Provisioning Public Key PDU.
   List<int>? devicePublicKey;
 
-  /// Random value of the provisioner, 16 bytes, which is part of the provisioner confirmation.
+  /// Random value of the provisioner, which is part of the provisioner confirmation.
   ///
+  /// 16 bytes with BTM_ECDH_P256_CMAC_AES128_AES_CCM and 32 bytes with BTM_ECDH_P256_HMAC_SHA256_AES_CCM.
   /// `null` until it is generated.
   List<int>? provisionerRandom;
 
-  /// Random value of the device, 16 bytes, which is part of the device confirmation.
+  /// Random value of the device, which is part of the device confirmation.
   ///
+  /// 16 bytes with BTM_ECDH_P256_CMAC_AES128_AES_CCM and 32 bytes with BTM_ECDH_P256_HMAC_SHA256_AES_CCM.
   /// `null` until the device sent its Provisioning Random PDU.
   List<int>? deviceRandom;
+
+  /// AuthValue of the selected authentication method, which is part of both confirmations.
+  ///
+  /// 16 bytes with BTM_ECDH_P256_CMAC_AES128_AES_CCM and 32 bytes with BTM_ECDH_P256_HMAC_SHA256_AES_CCM.
+  /// 16 zero bytes, the AuthValue of No OOB authentication, until the provisioning flow sets it.
+  List<int> authValue = List<int>.filled(16, 0);
 
   final bool _debugPrints = false;
 
@@ -155,12 +173,6 @@ class ECDHHelper {
     return _provisionerPublicKey!;
   }
 
-  /// Returns the auth value
-  List<int> authValue() {
-    // TODO: Implement auth value for different OOB modes
-    return List<int>.filled(16, 0);
-  }
-
   /// Calculates the ECDH shared secret (ECDHSecret) of the provisioner private key and the [devicePublicKey].
   ///
   /// Returns 32 bytes. Throws when [devicePublicKey] is not set or is not 64 bytes.
@@ -194,12 +206,20 @@ class ECDHHelper {
     return ecdhSecret;
   }
 
-  /// Calculate confirmation value based on device public key and random value
-  /// ConfirmationProvisioner = AES‑CMAC ConfirmationKey ( RandomProvisioner || AuthValue )
+  /// Calculates the confirmation of the provisioner or, without [forProvisioner], of the device (MshPRT v1.1,
+  /// section 5.4.2.4.1).
   ///
-  /// ConfirmationKey = k1(ECDHSecret, ConfirmationSalt, "prck")
-  /// ConfirmationSalt = s1(ConfirmationInputs)
-  /// ConfirmationInputs = ProvisioningInvitePDUValue || ProvisioningCapabilitiesPDUValue || ProvisioningStartPDUValue || PublicKeyProvisioner || PublicKeyDevice
+  /// The Algorithm field of [startPdu] selects the calculation:
+  ///
+  /// - BTM_ECDH_P256_CMAC_AES128_AES_CCM: Confirmation = AES-CMAC_ConfirmationKey(Random || AuthValue) with
+  ///   ConfirmationKey = k1(ECDHSecret, ConfirmationSalt, "prck") and ConfirmationSalt = s1(ConfirmationInputs),
+  ///   16 bytes.
+  /// - BTM_ECDH_P256_HMAC_SHA256_AES_CCM: Confirmation = HMAC-SHA-256_ConfirmationKey(Random) with
+  ///   ConfirmationKey = k5(ECDHSecret || AuthValue, ConfirmationSalt, "prck256") and
+  ///   ConfirmationSalt = s2(ConfirmationInputs), 32 bytes.
+  ///
+  /// ConfirmationInputs are the Invite, Capabilities and Start PDU values followed by both public keys.
+  /// Throws when a value is missing or [authValue] does not have the length of the algorithm.
   List<int> calculateConfirmation({required bool forProvisioner}) {
     try {
       if (devicePublicKey == null || devicePublicKey!.length != 64) {
@@ -211,19 +231,31 @@ class ECDHHelper {
       }
 
       final ecdhSecret = sharedSecret();
+      final usesHmacSha256 = _usesHmacSha256;
+      final expectedLength = usesHmacSha256 ? 32 : 16;
+      if (authValue.length != expectedLength) {
+        throw 'AuthValue is ${authValue.length} bytes, the algorithm needs $expectedLength bytes';
+      }
 
-      // Calculate ConfirmationSalt = s1(ConfirmationInputs)
       final confirmationSalt = _confirmationSalt();
-      _print('Confirmation Salt: ${confirmationSalt.toByteString()}');
+      final random = forProvisioner ? provisionerRandom! : deviceRandom!;
+
+      if (usesHmacSha256) {
+        final confirmationKey = CryptoFunctions.k5(
+          [...ecdhSecret, ...authValue],
+          confirmationSalt,
+          utf8.encode('prck256'),
+        );
+        _print('Confirmation Key: ${confirmationKey.toByteString()}');
+        return CryptoFunctions.hmacSha256(confirmationKey, random);
+      }
 
       // Calculate ConfirmationKey = k1(ECDHSecret, ConfirmationSalt, "prck")
       final confirmationKey = CryptoFunctions.k1(ecdhSecret, confirmationSalt, utf8.encode('prck'));
       _print('Confirmation Key: ${confirmationKey.toByteString()}');
 
-      final random = forProvisioner ? provisionerRandom! : deviceRandom!;
-
       // Calculate Confirmation = AES-CMAC(ConfirmationKey, (Random || AuthValue))
-      final dataToConfirm = [...random, ...authValue()];
+      final dataToConfirm = [...random, ...authValue];
       _print('Data to Confirm: ${dataToConfirm.toByteString()}');
 
       final confirmation = CryptoFunctions.aesCmac(confirmationKey, dataToConfirm);
@@ -235,7 +267,22 @@ class ECDHHelper {
     }
   }
 
-  /// Calculate confirmation salt
+  /// Whether the Algorithm field of [startPdu] selects BTM_ECDH_P256_HMAC_SHA256_AES_CCM.
+  ///
+  /// Throws when [startPdu] is not set.
+  bool get _usesHmacSha256 {
+    final start = startPdu;
+    if (start == null || start.isEmpty) {
+      throw 'Start PDU not set';
+    }
+    return start.first == hmacSha256AlgorithmValue;
+  }
+
+  /// ConfirmationSalt of the confirmation inputs: s1 with BTM_ECDH_P256_CMAC_AES128_AES_CCM, s2 with
+  /// BTM_ECDH_P256_HMAC_SHA256_AES_CCM.
+  ///
+  /// The provisioning salt of the session key, the session nonce and the device key is s1 of this salt and both
+  /// randoms with either algorithm (MshPRT v1.1, section 5.4.2.5).
   List<int> _confirmationSalt() {
     if (invitePdu == null || capabilitiesPdu == null || startPdu == null || devicePublicKey == null) {
       throw 'PDU values or device public key not set';
@@ -250,10 +297,10 @@ class ECDHHelper {
     ];
 
     _print('Confirmation Inputs: ${confirmationInputs.toByteString()}');
-    final confirmationSalt = CryptoFunctions.s1(confirmationInputs);
-    _print('Confirmation Salt: ${confirmationSalt.toByteString()}');
-
-    return confirmationSalt;
+    if (_usesHmacSha256) {
+      return CryptoFunctions.s2(confirmationInputs);
+    }
+    return CryptoFunctions.s1(confirmationInputs);
   }
 
   /// Calculate session key
@@ -334,15 +381,24 @@ class ECDHHelper {
     return bytes;
   }
 
-  /// Convert byte array to BigInt
-  BigInt _bytesToBigInt(List<int> bytes) {
-    BigInt result = BigInt.zero;
-
-    for (final byte in bytes) {
-      result = (result << 8) | BigInt.from(byte);
+  /// Whether [publicKey] is a valid P-256 public key (MshPRT v1.1, section 5.4.3.1).
+  ///
+  /// The key is 64 bytes, X followed by Y; both coordinates are below the prime modulus p and the point satisfies
+  /// y² = x³ + ax + b (mod p). A point off the curve would let a peer learn bits of the private key.
+  static bool isValidPublicKey(List<int> publicKey) {
+    if (publicKey.length != 64) {
+      return false;
     }
-
-    return result;
+    final curve = ECCurve_secp256r1().curve as fp.ECCurve;
+    final p = curve.q!;
+    final x = _bytesToBigInt(publicKey.sublist(0, 32));
+    final y = _bytesToBigInt(publicKey.sublist(32, 64));
+    if (x >= p || y >= p) {
+      return false;
+    }
+    final a = curve.a!.toBigInteger()!;
+    final b = curve.b!.toBigInteger()!;
+    return (y * y - (x * x * x + a * x + b)) % p == BigInt.zero;
   }
 
   /// Calculate device key
@@ -380,7 +436,7 @@ class ECDHHelper {
   }
 }
 
-/// Cryptographic functions of the Mesh Profile (s1, k1 to k4) and the AES primitives they are built on.
+/// Cryptographic functions of the Mesh Protocol (s1, s2, k1 to k5) and the AES and HMAC primitives they are built on.
 class CryptoFunctions {
   /// s1 function as defined in Mesh Profile specification
   /// Uses aesCmac with a 16 byte empty key
@@ -398,6 +454,22 @@ class CryptoFunctions {
 
     // k1(N, SALT, P) = AES-CMAC(T, P)
     return aesCmac(t, p);
+  }
+
+  /// s2 SALT generation function (MshPRT v1.1, section 3.9.2.6): HMAC-SHA-256 of [data] with a 32-byte zero key.
+  ///
+  /// Returns a 32-byte salt.
+  static List<int> s2(List<int> data) {
+    return hmacSha256(Uint8List(32), data);
+  }
+
+  /// k5 provisioning material derivation function (MshPRT v1.1, section 3.9.2.11).
+  ///
+  /// k5(N, SALT, P) = HMAC-SHA-256_T(P) with T = HMAC-SHA-256_SALT(N); [n] has at least 32 bytes, [salt] 32 bytes.
+  /// Returns 32 bytes.
+  static List<int> k5(List<int> n, List<int> salt, List<int> p) {
+    final t = hmacSha256(salt, n);
+    return hmacSha256(t, p);
   }
 
   /// k2 function as defined in Mesh Profile specification
@@ -465,6 +537,12 @@ class CryptoFunctions {
     cmac.doFinal(output, 0);
 
     return output.toList();
+  }
+
+  /// HMAC-SHA-256 of [data] with [key] (MshPRT v1.1, section 3.9.2.4), 32 bytes.
+  static List<int> hmacSha256(List<int> key, List<int> data) {
+    final hmac = HMac(SHA256Digest(), 64)..init(KeyParameter(Uint8List.fromList(key)));
+    return hmac.process(Uint8List.fromList(data)).toList();
   }
 
   /// AES-ECB encryption
@@ -591,4 +669,15 @@ class CryptoFunctions {
     final id = CryptoFunctions.k3(key);
     return id;
   }
+}
+
+/// Convert byte array to BigInt
+BigInt _bytesToBigInt(List<int> bytes) {
+  BigInt result = BigInt.zero;
+
+  for (final byte in bytes) {
+    result = (result << 8) | BigInt.from(byte);
+  }
+
+  return result;
 }

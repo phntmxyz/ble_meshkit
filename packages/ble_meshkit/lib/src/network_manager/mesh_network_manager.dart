@@ -9,6 +9,7 @@ import 'package:ble_meshkit/src/provisioning/provisioning_capabilities.dart';
 import 'package:ble_meshkit/src/provisioning/provisioning_logger.dart';
 import 'package:ble_meshkit/src/provisioning/provisioning_manager.dart';
 import 'package:ble_meshkit/src/provisioning/provisioning_manager_custom.dart';
+import 'package:ble_meshkit/src/provisioning/provisioning_method.dart';
 import 'package:ble_meshkit/src/provisioning/shared.dart';
 import 'package:ble_meshkit/src/proxy/proxy_connection_manager.dart';
 import 'package:ble_meshkit/src/proxy/proxy_connection_manager_custom.dart';
@@ -228,18 +229,27 @@ class MeshNetworkManager {
   }
 
   /// Provisions a device over a bearer that sends and receives through [callback].
+  ///
+  /// [selectMethod] chooses the OOB authentication and public key source once the device's capabilities are known.
+  /// Without it the device is provisioned with No OOB authentication.
   Future<void> provisionDevice({
     required String deviceId,
     String deviceName = '',
     required ProvisioningConfig config,
     required ProvisioningManagerCallback callback,
+    ProvisioningMethodSelector? selectMethod,
   }) async {
     await provisionDeviceWith(
       deviceId: deviceId,
       deviceName: deviceName,
       config: config,
       createProvisioningManager: (config) async {
-        return ProvisioningManagerCustom(deviceUuid: deviceId, config: config, callback: callback);
+        return ProvisioningManagerCustom(
+          deviceUuid: deviceId,
+          config: config,
+          callback: callback,
+          selectMethod: selectMethod,
+        );
       },
     );
   }

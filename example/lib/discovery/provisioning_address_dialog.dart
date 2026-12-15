@@ -1,5 +1,6 @@
 import 'package:ble_meshkit_example/bearer/discovered_mesh_device.dart';
 import 'package:ble_meshkit_example/core/mesh_controller.dart';
+import 'package:ble_meshkit_example/discovery/provisioning_method_dialog.dart';
 import 'package:ble_meshkit_example/shared/mesh_inputs.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -11,11 +12,17 @@ class ProvisioningAddressDialog extends StatefulWidget {
   final DiscoveredMeshDevice device;
 
   /// Selects the address and whether to set up models immediately after provisioning.
+  ///
+  /// Once the device reported its capabilities, a [ProvisioningMethodDialog] asks for the OOB authentication.
+  /// The later dialogs and the result open on the navigator and messenger of [context], because the widget of
+  /// [context] itself is replaced while the page shows the provisioning progress.
   static Future<void> show(
     BuildContext context, {
     required MeshController controller,
     required DiscoveredMeshDevice device,
   }) async {
+    final navigator = Navigator.of(context);
+    final messenger = ScaffoldMessenger.of(context);
     final selection = await showDialog<({int? address, bool setupAutomatically})>(
       context: context,
       builder: (context) => ProvisioningAddressDialog(controller: controller, device: device),
@@ -25,10 +32,13 @@ class ProvisioningAddressDialog extends StatefulWidget {
         device,
         unicastAddress: selection.address,
         setupAutomatically: selection.setupAutomatically,
+        selectMethod: (caps) {
+          return ProvisioningMethodDialog.select(navigator.context, caps, step: controller.network.provisioningStep);
+        },
       );
-      if (address != null && context.mounted) {
+      if (address != null && navigator.mounted) {
         if (controller.lastActionSucceeded) {
-          ScaffoldMessenger.of(context).showSnackBar(
+          messenger.showSnackBar(
             SnackBar(
               content: Text(
                 selection.setupAutomatically

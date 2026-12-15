@@ -57,8 +57,8 @@ flowchart TB
 
 | File or directory | What it covers |
 |---|---|
-| `test/ecdh_test.dart` | ECDH shared secret, provisioning session key and nonce, provisioning data encryption and decryption, confirmation value and its error cases |
-| `test/low_level_crypto_functions_test.dart` | The security functions `s1`, `k1`, `k2`, `k3` and `k4` against specification vectors |
+| `test/ecdh_test.dart` | ECDH shared secret, provisioning session key and nonce, provisioning data encryption and decryption, confirmation value and its error cases, and the same values for `BTM_ECDH_P256_HMAC_SHA256_AES_CCM` against the sample data of MshPRT v1.1 section 8.17.2 |
+| `test/low_level_crypto_functions_test.dart` | The security functions `s1`, `s2`, `k1` to `k5` and HMAC-SHA-256 against specification vectors |
 | `test/sar_test.dart` | `SARHelper` segmentation and reassembly against the PB-GATT SAR sample data, invalid segments and buffer clearing |
 | `test/proxy_config_message_test.dart` | Encoding of Add and Remove Address, their path through an authenticated proxy-nonce transport, and Filter Status parsing |
 | `test/proxy_connection_manager_custom_test.dart` | `ProxyConnectionManagerCustom` teardown: a bearer that fails to close, a `disconnect` during a pending `connect`, and a failed `connect` whose cleanup fails as well |
@@ -73,7 +73,10 @@ flowchart TB
 | `test/utils/secret_logging_test.dart` | `describeSecret`: key bytes in a debug build, a placeholder with the length otherwise |
 | `test/utils/mesh_utils_test.dart` | `MeshUtils` helpers such as combined key index and SeqAuth calculation |
 | `test/network_manager/mesh_network_manager_test.dart` | `MeshNetworkManager` reporting the error of a bearer that could not be brought up for provisioning |
-| `test/provisioning/provisioning_manager_test.dart` | Address reservation before the Provisioning Data is sent, failed reservations, a bearer that cannot restore its link, and IV state in the Provisioning Data |
+| `test/provisioning/provisioning_manager_test.dart` | Address reservation before the Provisioning Data is sent, failed reservations, a bearer that cannot restore its link, IV state in the Provisioning Data, and every OOB method end to end: Start PDU fields, a device that confirms with its own AuthValue, the Input Complete wait, the OOB public key, the rejection of invalid device public keys and a reflected confirmation, the rejection of methods the device does not support, and each OOB method with `BTM_ECDH_P256_HMAC_SHA256_AES_CCM` and its 32-byte values |
+| `test/provisioning/provisioning_authentication_test.dart` | Start PDU fields of each `ProvisioningAuthentication`, static OOB lengths and their AuthValue, OOB public key length, checks of an Output OOB entry |
+| `test/provisioning/provisioning_capabilities_test.dart` | OOB fields of the Capabilities PDU, the bit fields of public key type and static OOB type, devices that require OOB authentication, the algorithms field and `AlgorithmType.strongestOf` |
+| `test/provisioning/auth_value_test.dart` | AuthValue encoding of the numeric, binary and alphanumeric data types in 16 and 32 bytes against the examples of MshPRT v1.1 section 5.4.2.4.1, ranges of generated Input OOB values |
 | `test/storage/mesh_storage_test.dart` | Legacy migration, strict record validation, address reservation and exclusion, replay claims, network generation and `clear()` against the real `MeshStorage` |
 | `test/beacon/secure_network_beacon_test.dart` | Secure Network Beacon creation, authentication and parsing against specification vectors |
 | `test/beacon/iv_update_manager_test.dart` | The IV Update procedure: phases, timing rules, PDU admission and maintenance |
